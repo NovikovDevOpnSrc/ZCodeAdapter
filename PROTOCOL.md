@@ -1,0 +1,107 @@
+# Протокол взаимодействия Qwen ↔ ZCode (v1)
+
+Два слоя:
+- **Исполнение** — MCP-сервер `zcode-adapter` (или CLI `zcode-adapter`) для делегирования подзадач.
+- **Координация** — доска `qwen board` + каталог `.agents/handoff/` для совместной работы над общей задачей.
+
+## 1. Контракт делегирования
+
+### Бриф (оркестратор → воркер)
+Самодостаточный, компактный. Ссылки на файлы вместо содержимого.
+
+```json
+{
+  "goal": "что сделать, одним предложением",
+  "scope": ["пути/файлы, которые можно менять"],
+  "constraints": ["чего нельзя делать"],
+  "done_when": ["проверяемые критерии готовности"],
+  "budget": { "wall_time": "10m" },
+  "mode": "plan|edit|yolo",
+  "context_files": ["пути, которые воркер прочитает сам"]
+}
+```
+
+Бриф кладётся в `.agents/handoff/<task>/brief.md`; в промпт передаётся путь + цель
+(воркер читает файл сам) либо текст брифа целиком, если он короткий.
+
+### Результат (воркер → оркестратор) — `result.v1`
+Адаптер возвращает компактный JSON (полные логи остаются на диске):
+
+```json
+{
+  "status": "done|failed|timeout|cancelled",
+  "job_id": "zcode-…",
+  "summary": "≤2000 символов",
+  "session_id": "sess_…",
+  "changed_files": ["…"],
+  "diffstat": "+42 -7",
+  "tokens": 12345,
+  "events_log": "путь к NDJSON-логу",
+  "stderr_log": "путь к stderr-логу"
+}
+```
+
+Follow-up: `resume=<session_id>` + только дельта. Не повторять контекст.
+
+## 2. Исполнение: MCP-инструменты
+
+| Инструмент | Назначение |
+|---|---|
+| `zcode_run` / `qwen_run` | делегировать и ждать результат (короткие задачи) |
+| `zcode_start` / `qwen_start` | асинхронный старт → `job_id` (длинные/параллельные задачи) |
+| `job_poll` | статус/результат; `events_tail` только при необходимости |
+| `job_cancel` | отмена (отмена ≠ успех) |
+| `job_list` | последние задачи |
+
+CLI-эквивалент для агентов без MCP:
+`node Z:\Work\VibeCoding\ZCodeAdapter\bin\zcode-adapter.mjs run|start|qwen-run|qwen-start|poll|cancel|jobs`.
+
+Правила:
+- Исследования/read-only — `mode=plan` (ZCode) / `approval_mode=plan` (Qwen).
+- Правки кода — `edit`/`yolo` только в границах `scope`; бюджет `timeout_ms` обязателен.
+- Параллельные независимые подзадачи — `start` + `job_poll`, не последовательные `run`.
+- Успех = `status:"done"`; проверять `done_when`, а не только статус.
+
+## 3. Координация: доска + handoff (совместная задача)
+
+Доска: `--board <project-slug>`; акторы: `--as qwen`, `--as zcode` (и любые другие).
+Все команды с `--json`.
+
+```
+qwen board show   --board <b> --as <actor> --json
+qwen board task "<подзадача>" --board <b> --as <actor> --json   → id
+qwen board claim <id>  --board <b> --as <actor> --json          (не брать чужое)
+qwen board done <id>   --board <b> --as <actor> --json
+qwen board ask <to> "<вопрос>" --board <b> --as <actor> --json
+qwen board answer <id> "<ответ>" --board <b> --as <actor> --json
+qwen board decline <id> "<причина>" --board <b> --as <actor> --json
+qwen board prune --board <b> --as <actor> --json
+```
+
+Цикл воркера: `show` → `claim` свободной задачи → прочитать `.agents/handoff/<id>/brief.md`
+→ выполнить → записать `.agents/handoff/<id>/result.json` (контракт result.v1) → `done`.
+Вопросы к другому агенту — `ask`, не молчаливые предположения.
+
+Handoff-каталог в общем репо:
+```
+.agents/handoff/<task-id>/
+  brief.md      # бриф от оркестратора
+  result.json   # результат воркера
+  *.diff, *.md  # артефакты (ссылки в result.json)
+```
+
+## 4. Токен-правила (обязательны для обоих агентов)
+1. Передавать пути и diffstat, не содержимое файлов и не полные диффы.
+2. В контекст — только компактный result; события/транскрипты — в файлы на диске.
+3. Резюме ≤ 2000 символов; детали — артефактом по ссылке.
+4. Follow-up через `resume`, а не новый бриф с повтором контекста.
+5. Бюджеты: `timeout_ms`, `max_tool_calls`; дешёвая разведка — `plan`-режим.
+6. Не дублировать работу: сначала `board show`/`job_list`, потом старт.
+
+## 5. Безопасность
+- Секреты не передавать в промптах/argv/логах; credentials живут в штатных файлах агентов.
+- ZCode-воркер использует изолированные credentials адаптера (`.zcode-adapter/`),
+  Desktop-логин не затрагивается; секрет-файл доступен только текущему пользователю.
+- Для ZCode по умолчанию `mode=yolo` (как у штатного headless) — оркестратор обязан
+  задавать границы `scope` и бюджет; для исследований использовать `plan`.
+- Отмена и таймаут — не успех; результат проверять по критериям `done_when`.

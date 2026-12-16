@@ -1,0 +1,105 @@
+#!/usr/bin/env node
+import {
+  delegateZcode, startZcode, delegateQwen, startQwen,
+  pollJob, cancelJob, listJobs, loginZcode,
+} from '../src/agents.mjs';
+import { initProviderConfig } from '../src/init.mjs';
+
+const HELP = `zcode-adapter — bidirectional Qwen Code <-> ZCode bridge
+
+Usage:
+  zcode-adapter run        --prompt <text> | --prompt-file <path> [options]   delegate to ZCode, wait
+  zcode-adapter start      --prompt <text> | --prompt-file <path> [options]   delegate to ZCode, async -> job_id
+  zcode-adapter qwen-run   --prompt <text> | --prompt-file <path> [options]   delegate to Qwen, wait
+  zcode-adapter qwen-start --prompt <text> | --prompt-file <path> [options]   delegate to Qwen, async -> job_id
+  zcode-adapter poll <job_id> [--tail N]      job status / compact result
+  zcode-adapter cancel <job_id>               kill a running job
+  zcode-adapter jobs [--limit N]              list recent jobs
+  zcode-adapter init [--model providerId/modelId]  create adapter provider config with default model
+  zcode-adapter login [zai|bigmodel] [--browser]   one-time ZCode CLI login (isolated credentials)
+  zcode-adapter mcp                           run the MCP stdio server (for any MCP client)
+
+Options:
+  --cwd <path>            worker workspace (default: adapter project dir)
+  --mode <m>              ZCode permissions: plan|build|edit|yolo|guarded (default yolo)
+  --approval-mode <m>     Qwen permissions: plan|default|auto-edit|auto|yolo (default auto)
+  --timeout <seconds>     supervisor deadline (default 600)
+  --resume <session_id>   continue a previous session with a delta prompt
+  --attach <path>         attach a local file to the ZCode prompt (repeatable)
+  --max-tool-calls <n>    Qwen native tool-call budget
+  --tail N / --limit N    poll event tail / jobs list size
+
+Exit codes (run/qwen-run/poll): 0 done, 1 failed, 2 timeout, 3 cancelled.
+Full event logs: .zcode-adapter/jobs/<id>/events.jsonl (ZCode) or stdout.log (Qwen).`;
+
+function parseArgs(argv) {
+  const opts = { attach: [] };
+  const positional = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith('--')) { positional.push(a); continue; }
+    const key = a.slice(2);
+    if (key === 'help') { opts.help = true; continue; }
+    if (key === 'browser') { opts.browser = true; continue; }
+    const val = argv[++i];
+    if (val === undefined) throw new Error(`Missing value for --${key}`);
+    switch (key) {
+      case 'prompt': opts.prompt = val; break;
+      case 'prompt-file': opts.prompt_file = val; break;
+      case 'cwd': opts.cwd = val; break;
+      case 'mode': opts.mode = val; break;
+      case 'approval-mode': opts.approval_mode = val; break;
+      case 'timeout': opts.timeout_ms = Math.round(Number(val) * 1000); break;
+      case 'resume': opts.resume = val; break;
+      case 'attach': opts.attach.push(val); break;
+      case 'max-tool-calls': opts.max_tool_calls = Number(val); break;
+      case 'model': opts.model = val; break;
+      case 'tail': opts.tail = Number(val); break;
+      case 'limit': opts.limit = Number(val); break;
+      default: throw new Error(`Unknown option --${key}`);
+    }
+  }
+  return { command: positional[0], args: positional.slice(1), opts };
+}
+
+function exitCodeFor(status) {
+  return { done: 0, failed: 1, timeout: 2, cancelled: 3 }[status] ?? 1;
+}
+
+const { command, args, opts } = parseArgs(process.argv.slice(2));
+
+if (!command || command === 'help' || opts.help) {
+  console.log(HELP);
+  process.exit(0);
+}
+
+try {
+  let result;
+  let code = 0;
+  switch (command) {
+    case 'run': result = await delegateZcode(opts); code = exitCodeFor(result.status); break;
+    case 'start': result = startZcode(opts); break;
+    case 'qwen-run': result = await delegateQwen(opts); code = exitCodeFor(result.status); break;
+    case 'qwen-start': result = startQwen(opts); break;
+    case 'poll':
+      if (!args[0]) throw new Error('poll requires <job_id>');
+      result = pollJob(args[0], { tail: opts.tail || 0 });
+      code = exitCodeFor(result.status);
+      if (result.status === 'running') code = 0;
+      break;
+    case 'cancel':
+      if (!args[0]) throw new Error('cancel requires <job_id>');
+      result = cancelJob(args[0]);
+      break;
+    case 'jobs': result = listJobs(opts.limit || 20); break;
+    case 'init': result = initProviderConfig({ model: opts.model }); break;
+    case 'login': code = await loginZcode({ family: args[0] || 'zai', noBrowser: !opts.browser }); break;
+    case 'mcp': await import('../src/mcp-server.mjs'); break;
+    default: throw new Error(`Unknown command: ${command}. Try 'zcode-adapter help'.`);
+  }
+  if (result !== undefined) console.log(JSON.stringify(result, null, 2));
+  process.exit(code);
+} catch (err) {
+  console.error(String(err?.message || err));
+  process.exit(1);
+}

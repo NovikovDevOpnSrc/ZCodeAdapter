@@ -1,0 +1,21 @@
+{
+  "name": "zcode-adapter",
+  "version": "0.1.0",
+  "description": "Bidirectional bridge between Qwen Code and ZCode: MCP execution layer + shared task board coordination",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "zcode-adapter": "bin/zcode-adapter.mjs"
+  },
+  "scripts": {
+    "mcp": "node src/mcp-server.mjs",
+    "smoke:mcp": "node scripts/smoke-mcp.mjs"
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.20.0",
+    "zod": "^3.25.0"
+  }
+}
