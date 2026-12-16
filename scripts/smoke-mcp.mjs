@@ -53,8 +53,8 @@ try {
 
   const tools = await request('tools/list', {});
   const names = (tools.result?.tools || []).map((t) => t.name).sort();
-  const expected = ['job_cancel', 'job_list', 'job_poll', 'qwen_run', 'qwen_start', 'zcode_run', 'zcode_start'];
-  check('tools/list (7 tools)', JSON.stringify(names) === JSON.stringify(expected), names.join(','));
+  const expected = ['doctor', 'job_cancel', 'job_list', 'job_poll', 'job_prune', 'qwen_run', 'qwen_start', 'zcode_run', 'zcode_start'];
+  check('tools/list (9 tools)', JSON.stringify(names) === JSON.stringify(expected), names.join(','));
 
   if (process.argv.includes('--list-only')) {
     console.log(failures === 0 ? 'SMOKE OK (list-only)' : `SMOKE FAILED (${failures})`);

@@ -13,6 +13,10 @@ description: Delegate subtasks to ZCode (GLM) or coordinate joint work via the s
 2. Короткая задача → `zcode_run` {prompt, cwd, mode, timeout_ms}.
    Длинная/параллельная → `zcode_start` → `job_poll` (не блокируй оркестрацию).
 3. Режимы: исследования — `mode:"plan"`; правки — `edit`/`yolo` в границах scope.
+   Модель на задачу: `model:"account:zai-individual-coding-plan/GLM-5.3-Flash$low"`
+   для дешёвой разведки/простых правок; `…/GLM-5.4$high` — для сложного.
+   Без `$level` берётся самый дешёвый уровень модели.
+   Статус `queued` = ждёт слот воркера; опрашивай `job_poll`, не стартуй дубли.
 4. Результат: компактный JSON (summary, session_id, changed_files, diffstat).
    Проверь критерии done_when по файлам, не доверяй только статусу.
 5. Follow-up: `zcode_run` {resume:"<session_id>", prompt:"<только дельта>"}.

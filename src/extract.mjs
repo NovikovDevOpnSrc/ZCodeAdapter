@@ -42,8 +42,19 @@ function findTokens(obj) {
   return null;
 }
 
+export function terminalErrorOf(terminal) {
+  if (!terminal || typeof terminal !== 'object') return null;
+  const subtype = terminal.subtype || terminal.resultType || '';
+  const isError = terminal.is_error === true || terminal.isError === true || /^error/i.test(subtype);
+  if (!isError && !terminal.error) return null;
+  const text = pickText(terminal)
+    || (typeof terminal.error === 'string' ? terminal.error : terminal.error?.message)
+    || subtype || 'terminal result reports an error';
+  return String(text);
+}
+
 export function parseZcodeEvents(eventsPath) {
-  const out = { sessionId: null, terminal: null, tokens: null, eventCount: 0 };
+  const out = { sessionId: null, terminal: null, terminalError: null, tokens: null, eventCount: 0 };
   if (!fs.existsSync(eventsPath)) return out;
   const lines = fs.readFileSync(eventsPath, 'utf8').split('\n');
   for (const line of lines) {
@@ -54,7 +65,10 @@ export function parseZcodeEvents(eventsPath) {
     out.eventCount++;
     out.sessionId ||= findSessionId(ev);
     out.tokens ??= findTokens(ev);
-    if (ev && ev.type === 'result') out.terminal = ev;
+    if (ev && ev.type === 'result') {
+      out.terminal = ev;
+      out.terminalError = terminalErrorOf(ev);
+    }
   }
   return out;
 }
@@ -67,7 +81,7 @@ function assistantText(ev) {
 }
 
 export function parseQwenStdout(stdoutPath) {
-  const out = { sessionId: null, terminal: null, tokens: null };
+  const out = { sessionId: null, terminal: null, terminalError: null, tokens: null };
   if (!fs.existsSync(stdoutPath)) return out;
   const raw = fs.readFileSync(stdoutPath, 'utf8').trim();
   if (!raw) return out;
@@ -93,6 +107,7 @@ export function parseQwenStdout(stdoutPath) {
     out.terminal = { result: assistantText(lastAssistant), session_id: out.sessionId };
   }
   if (!out.terminal && events.length === 1) out.terminal = events[0];
+  out.terminalError = terminalErrorOf(out.terminal);
   return out;
 }
 
@@ -118,6 +133,25 @@ export function truncate(text, limit = config.summaryChars) {
   return text.length > limit ? text.slice(0, limit) + `… [truncated, ${text.length} chars total]` : text;
 }
 
+export function tailFile(file, chars = 500) {
+  try {
+    if (!fs.existsSync(file)) return '';
+    const fd = fs.openSync(file, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const len = Math.min(size, chars);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      const text = buf.toString('utf8');
+      return size > chars ? '…' + text.replace(/^[^\n]*\n/, '') : text;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
+}
+
 export function buildResult({ job, parsed, status, error }) {
   const terminal = parsed?.terminal;
   const summary = pickText(terminal) ?? (terminal ? JSON.stringify(terminal) : '');
@@ -133,6 +167,10 @@ export function buildResult({ job, parsed, status, error }) {
     stderr_log: path.join(job.dir, 'stderr.log'),
   };
   if (error) result.error = truncate(String(error), 500);
+  if (status !== 'done') {
+    const tail = tailFile(result.stderr_log);
+    if (tail.trim()) result.stderr_tail = tail.trim();
+  }
   if (status === 'done' || status === 'failed') {
     const git = gitMeta(job.cwd);
     if (git) {

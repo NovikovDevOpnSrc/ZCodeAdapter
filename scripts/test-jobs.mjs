@@ -1,0 +1,119 @@
+// Unit tests for the job machinery against a fake runtime — zero model quota.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+process.env.ZCODE_RUNTIME_PATH = path.join(root, 'scripts', 'fake-runtime.mjs');
+process.env.ZCODE_ADAPTER_STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-test-'));
+process.env.ZCODE_ADAPTER_MAX_CONCURRENT = '1';
+
+const { delegateZcode, startZcode, pollJob, cancelJob, pruneJobs } = await import('../src/agents.mjs');
+const { parseQwenStdout } = await import('../src/extract.mjs');
+const { parseModelSelection } = await import('../src/init.mjs');
+
+let failures = 0;
+function check(name, cond, extra) {
+  console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${extra ? '  ' + extra : ''}`);
+  if (!cond) failures++;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitTerminal(id, maxMs = 30000) {
+  const deadline = Date.now() + maxMs;
+  for (;;) {
+    const r = pollJob(id);
+    if (['done', 'failed', 'timeout', 'cancelled'].includes(r.status)) return r;
+    if (Date.now() > deadline) return r;
+    await sleep(300);
+  }
+}
+
+// 1. success
+const ok = await delegateZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 15000 });
+check('success → done', ok.status === 'done', ok.status);
+check('success summary', ok.summary === 'ok', ok.summary);
+check('success session_id', ok.session_id === 'sess_fake', ok.session_id);
+
+// 2. terminal error with exit 0 → failed
+const err = await delegateZcode({ prompt: 'FAKE_ERR', mode: 'plan', timeout_ms: 15000 });
+check('terminal error → failed', err.status === 'failed', err.status);
+check('terminal error message', /boom/.test(err.error || ''), err.error);
+
+// 3. exit 1 without result → failed + stderr_tail
+const ex = await delegateZcode({ prompt: 'FAKE_EXIT1', mode: 'plan', timeout_ms: 15000 });
+check('exit1 → failed', ex.status === 'failed', ex.status);
+check('stderr_tail present', /fake failure details/.test(ex.stderr_tail || ''), ex.stderr_tail);
+
+// 4. hang → supervisor timeout + kill
+const hang = await delegateZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 3000 });
+check('hang → timeout', hang.status === 'timeout', hang.status);
+
+// 5. cancel
+const slow = startZcode({ prompt: 'FAKE_SLOW', mode: 'plan', timeout_ms: 30000 });
+await sleep(700);
+const cancelled = cancelJob(slow.job_id);
+check('cancel → cancelled', cancelled.status === 'cancelled', cancelled.status);
+
+// 6. concurrency semaphore (max=1): second job queues, then runs after first finishes
+const a = startZcode({ prompt: 'FAKE_SLOW', mode: 'plan', timeout_ms: 30000 });
+const b = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 30000 });
+check('second job queued', b.status === 'queued', b.status);
+const ra = await waitTerminal(a.job_id);
+check('first job done', ra.status === 'done', ra.status);
+const rb = await waitTerminal(b.job_id);
+check('queued job runs after slot frees', rb.status === 'done', rb.status);
+
+// 7. per-job model → own provider config + env
+const mj = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 15000, model: 'account:test-plan/GLM-test' });
+const rm = await waitTerminal(mj.job_id);
+check('model job done', rm.status === 'done', rm.status);
+const jobDir = path.dirname(rm.events_log);
+const pcPath = path.join(jobDir, 'provider_config.json');
+let pcOk = false;
+let envOk = false;
+try {
+  const pc = JSON.parse(fs.readFileSync(pcPath, 'utf8'));
+  pcOk = pc.config.defaultModelSelection.modelId === 'GLM-test' && pc.config.defaultModelSelection.providerId === 'account:test-plan';
+  const meta = JSON.parse(fs.readFileSync(path.join(jobDir, 'meta.json'), 'utf8'));
+  envOk = meta.spec.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE === pcPath;
+} catch { /* reported below */ }
+check('per-job provider config written', pcOk);
+check('per-job env points to it', envOk);
+const meta7 = JSON.parse(fs.readFileSync(path.join(jobDir, 'meta.json'), 'utf8'));
+check('per-job storage isolated', meta7.spec.env.ZCODE_STORAGE_DIR === path.join(jobDir, 'storage'), meta7.spec.env.ZCODE_STORAGE_DIR);
+
+// 7b. resume reuses the original session storage
+// (the real runtime creates ZCODE_STORAGE_DIR; the fake one does not — simulate it)
+fs.mkdirSync(meta7.storageDir, { recursive: true });
+const rj = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 15000, resume: 'sess_fake' });
+await waitTerminal(rj.job_id);
+const rmeta = JSON.parse(fs.readFileSync(path.join(path.dirname(pollJob(rj.job_id).events_log), 'meta.json'), 'utf8'));
+check('resume reuses session storage', rmeta.storageDir === meta7.storageDir, `${rmeta.storageDir} vs ${meta7.storageDir}`);
+
+// 8. prune removes finished jobs
+const pruned = pruneJobs(0);
+check('prune removed finished jobs', pruned.removed >= 6, JSON.stringify(pruned));
+check('prune kept none of finished', !fs.existsSync(jobDir));
+
+// 9. Qwen stdout parsing (array + NDJSON, success + error)
+const tmp = path.join(process.env.ZCODE_ADAPTER_STATE, 'qwen-sample.log');
+fs.writeFileSync(tmp, JSON.stringify([
+  { type: 'system', session_id: 's1' },
+  { type: 'result', subtype: 'success', result: 'hi', usage: { input_tokens: 1, output_tokens: 2 } },
+]));
+let pq = parseQwenStdout(tmp);
+check('qwen array parse', pq.terminal?.result === 'hi' && pq.sessionId === 's1' && pq.tokens === 3 && !pq.terminalError);
+fs.writeFileSync(tmp, '{"type":"result","subtype":"error_max_turns","is_error":true,"result":"too many"}\n');
+pq = parseQwenStdout(tmp);
+check('qwen ndjson error parse', pq.terminalError === 'too many', pq.terminalError);
+
+// 10. model$level parsing
+const sel = parseModelSelection('account:p/GLM-x$high');
+check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');
+const sel2 = parseModelSelection('account:p/GLM-x');
+check('model without level', !sel2.options);
+
+fs.rmSync(process.env.ZCODE_ADAPTER_STATE, { recursive: true, force: true });
+console.log(failures === 0 ? 'UNIT TESTS OK' : `UNIT TESTS FAILED (${failures})`);
+process.exit(failures === 0 ? 0 : 1);

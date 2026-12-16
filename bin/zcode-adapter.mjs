@@ -1,9 +1,17 @@
 #!/usr/bin/env node
 import {
   delegateZcode, startZcode, delegateQwen, startQwen,
-  pollJob, cancelJob, listJobs, loginZcode,
+  pollJob, cancelJob, listJobs, loginZcode, pruneJobs,
 } from '../src/agents.mjs';
 import { initProviderConfig } from '../src/init.mjs';
+import { runDoctor } from '../src/doctor.mjs';
+
+function parseDuration(s) {
+  const m = /^(\d+(?:\.\d+)?)([smhd]?)$/.exec(String(s).trim());
+  if (!m) throw new Error(`Invalid duration: ${s} (use e.g. 30m, 12h, 7d)`);
+  const mult = { s: 1000, m: 60000, h: 3600000, d: 86400000, '': 86400000 }[m[2]];
+  return Number(m[1]) * mult;
+}
 
 const HELP = `zcode-adapter — bidirectional Qwen Code <-> ZCode bridge
 
@@ -15,6 +23,8 @@ Usage:
   zcode-adapter poll <job_id> [--tail N]      job status / compact result
   zcode-adapter cancel <job_id>               kill a running job
   zcode-adapter jobs [--limit N]              list recent jobs
+  zcode-adapter prune [--older-than 7d]       remove finished jobs + logs older than cutoff
+  zcode-adapter doctor                        diagnose runtime/login/model/MCP/gitignore
   zcode-adapter init [--model providerId/modelId]  create adapter provider config with default model
   zcode-adapter login [zai|bigmodel] [--browser]   one-time ZCode CLI login (isolated credentials)
   zcode-adapter mcp                           run the MCP stdio server (for any MCP client)
@@ -22,6 +32,7 @@ Usage:
 Options:
   --cwd <path>            worker workspace (default: adapter project dir)
   --mode <m>              ZCode permissions: plan|build|edit|yolo|guarded (default yolo)
+  --model <provider/id>   per-task ZCode model override (run/start only)
   --approval-mode <m>     Qwen permissions: plan|default|auto-edit|auto|yolo (default auto)
   --timeout <seconds>     supervisor deadline (default 600)
   --resume <session_id>   continue a previous session with a delta prompt
@@ -54,6 +65,7 @@ function parseArgs(argv) {
       case 'attach': opts.attach.push(val); break;
       case 'max-tool-calls': opts.max_tool_calls = Number(val); break;
       case 'model': opts.model = val; break;
+      case 'older-than': opts.older_than = val; break;
       case 'tail': opts.tail = Number(val); break;
       case 'limit': opts.limit = Number(val); break;
       default: throw new Error(`Unknown option --${key}`);
@@ -92,6 +104,8 @@ try {
       result = cancelJob(args[0]);
       break;
     case 'jobs': result = listJobs(opts.limit || 20); break;
+    case 'prune': result = pruneJobs(parseDuration(opts.older_than || '7d')); break;
+    case 'doctor': result = runDoctor(); code = result.ok ? 0 : 1; break;
     case 'init': result = initProviderConfig({ model: opts.model }); break;
     case 'login': code = await loginZcode({ family: args[0] || 'zai', noBrowser: !opts.browser }); break;
     case 'mcp': await import('../src/mcp-server.mjs'); break;

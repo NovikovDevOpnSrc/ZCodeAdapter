@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { config, requireRuntime, zcodeProviderEnv } from './config.mjs';
-import { startJob, runSync, pollJob, cancelJob, listJobs } from './jobs.mjs';
-import { initProviderConfig, adapterProviderConfigPath } from './init.mjs';
+import { startJob, runSync, pollJob, cancelJob, listJobs, pruneJobs } from './jobs.mjs';
+import { initProviderConfig, adapterProviderConfigPath, parseModelSelection } from './init.mjs';
 
 export const ZCODE_MODES = ['plan', 'build', 'edit', 'yolo', 'guarded'];
 export const QWEN_MODES = ['plan', 'default', 'auto-edit', 'auto', 'yolo'];
@@ -51,7 +51,11 @@ export function zcodeSpec(opts) {
   ];
   if (opts.resume) args.push('--resume', opts.resume);
   for (const a of opts.attach || []) args.push('--attach', a);
-  return { kind: 'zcode', cmd: config.nodeBin, args, cwd, env: zcodeProviderEnv(), timeoutMs, prompt, mode };
+  if (opts.model) parseModelSelection(opts.model);
+  return {
+    kind: 'zcode', cmd: config.nodeBin, args, cwd, env: zcodeProviderEnv(),
+    timeoutMs, prompt, mode, model: opts.model || null, resume: opts.resume || null,
+  };
 }
 
 export function qwenSpec(opts) {
@@ -94,4 +98,4 @@ export function loginZcode({ family = 'zai', noBrowser = true } = {}) {
   return new Promise((resolve) => child.on('exit', (code) => resolve(code ?? 1)));
 }
 
-export { pollJob, cancelJob, listJobs };
+export { pollJob, cancelJob, listJobs, pruneJobs };

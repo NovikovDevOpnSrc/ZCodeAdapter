@@ -1,0 +1,33 @@
+#!/usr/bin/env node
+// Test double for zcode.cjs: emits NDJSON like the real headless runtime.
+// Behavior is driven by markers in the prompt; no model calls, no quota.
+const args = process.argv.slice(2);
+const p = args.indexOf('-p');
+const prompt = p >= 0 ? args[p + 1] : '';
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+
+out({ type: 'system', subtype: 'init', sessionId: 'sess_fake' });
+
+if (prompt.includes('FAKE_OK')) {
+  out({ type: 'result', sessionId: 'sess_fake', response: 'ok', usage: { totalTokens: 1 } });
+  process.exit(0);
+}
+if (prompt.includes('FAKE_ERR')) {
+  out({ type: 'result', subtype: 'error_during_execution', is_error: true, response: 'boom' });
+  process.exit(0);
+}
+if (prompt.includes('FAKE_EXIT1')) {
+  process.stderr.write('fake failure details\n');
+  process.exit(1);
+}
+if (prompt.includes('FAKE_HANG')) {
+  setInterval(() => {}, 1000);
+} else if (prompt.includes('FAKE_SLOW')) {
+  setTimeout(() => {
+    out({ type: 'result', sessionId: 'sess_fake', response: 'slow ok' });
+    process.exit(0);
+  }, 4000);
+} else {
+  out({ type: 'result', sessionId: 'sess_fake', response: 'default ok' });
+  process.exit(0);
+}

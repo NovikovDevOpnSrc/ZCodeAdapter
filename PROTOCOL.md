@@ -52,6 +52,28 @@ Follow-up: `resume=<session_id>` + только дельта. Не повтор�
 | `job_poll` | статус/результат; `events_tail` только при необходимости |
 | `job_cancel` | отмена (отмена ≠ успех) |
 | `job_list` | последние задачи |
+| `job_prune` | очистка завершённых задач старше cutoff (логи тоже) |
+| `doctor` | диагностика моста (рантайм/логин/модель/MCP/gitignore) |
+
+Статусы: `queued` (ожидает слот воркера) → `running` → `done|failed|timeout|cancelled`.
+ZCode-задачи делят слот (`ZCODE_ADAPTER_MAX_CONCURRENT`, по умолчанию 1) —
+параллельные `zcode_start` встают в очередь, `job_poll` продвигает очередь.
+Ошибка в терминальной записи (`is_error`/`subtype:error_*`) → `failed`, не `done`.
+При `failed/timeout` в result добавляется `stderr_tail` (хвост диагностики).
+
+### Модель на задачу (экономия квоты)
+`zcode_run/zcode_start {model:"providerId/modelId[$level]"}` — per-job provider-конфиг:
+- `account:zai-individual-coding-plan/GLM-5.3-Flash` — разведка, простые правки (дёшево/быстро);
+- `account:zai-individual-coding-plan/GLM-5.4` — сложные задачи (дефолт адаптера).
+`$level` — reasoningLevel (`$low/$high/$max` или `$disabled/$enabled` — зависит от модели);
+без `$level` берётся самый дешёвый доступный уровень из builtin-спеки модели.
+Важно: уровень обязателен в selection — без него рантайм отклоняет configured-default
+и молча падает обратно на первую модель реестра с max reasoning.
+CLI: `--model providerId/modelId[$level]`. Без параметра — модель из `init`.
+Каждая ZCode-задача получает изолированное хранилище (`ZCODE_STORAGE_DIR` внутри
+каталога задачи) — иначе рантайм наследует персистентный выбор модели из общего
+storage. `resume` переиспользует хранилище исходной сессии. Внимание: `job_prune`
+удаляет и хранилища —resume таких сессий станет невозможен.
 
 CLI-эквивалент для агентов без MCP:
 `node Z:\Work\VibeCoding\ZCodeAdapter\bin\zcode-adapter.mjs run|start|qwen-run|qwen-start|poll|cancel|jobs`.

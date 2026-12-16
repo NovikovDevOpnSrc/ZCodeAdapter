@@ -4,8 +4,11 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { config, jobsDir } from './config.mjs';
 import { parseZcodeEvents, parseQwenStdout, buildResult } from './extract.mjs';
+import { writeJobProviderConfig } from './init.mjs';
 
 const TERMINAL = new Set(['done', 'failed', 'timeout', 'cancelled']);
+const MAX_EVENT_BYTES = 10 * 1024 * 1024;
+const KEEP_TAIL_BYTES = 1024 * 1024;
 
 function jobDir(id) {
   return path.join(jobsDir(), id);
@@ -40,14 +43,82 @@ function killTree(pid) {
   }
 }
 
+function maxConcurrent(kind) {
+  if (kind !== 'zcode') return Infinity;
+  const n = Number(process.env.ZCODE_ADAPTER_MAX_CONCURRENT || 1);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1;
+}
+
+function locksDir() {
+  const dir = path.join(config.stateDir, 'locks');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function tryAcquireSlot(meta) {
+  const max = maxConcurrent(meta.kind);
+  if (max === Infinity) return 0;
+  for (let i = 0; i < max; i++) {
+    const dir = path.join(locksDir(), `${meta.kind}-${i}`);
+    try {
+      fs.mkdirSync(dir);
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try {
+        const owner = JSON.parse(fs.readFileSync(path.join(dir, 'owner.json'), 'utf8'));
+        if (isAlive(owner.pid)) continue;
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.mkdirSync(dir);
+      } catch {
+        continue;
+      }
+    }
+    fs.writeFileSync(path.join(dir, 'owner.json'), JSON.stringify({ pid: process.pid, jobId: meta.id }));
+    return i;
+  }
+  return null;
+}
+
+function releaseSlot(meta) {
+  if (meta.slot == null || maxConcurrent(meta.kind) === Infinity) return;
+  const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
+  try {
+    const owner = JSON.parse(fs.readFileSync(path.join(dir, 'owner.json'), 'utf8'));
+    if (owner.jobId === meta.id) fs.rmSync(dir, { recursive: true, force: true });
+  } catch { /* lock already gone */ }
+}
+
 function parseOutput(job) {
   return job.kind === 'zcode'
     ? parseZcodeEvents(path.join(job.dir, 'events.jsonl'))
     : parseQwenStdout(path.join(job.dir, 'stdout.log'));
 }
 
+function capEventLog(meta) {
+  const file = path.join(meta.dir, meta.kind === 'zcode' ? 'events.jsonl' : 'stdout.log');
+  try {
+    if (!fs.existsSync(file)) return;
+    const size = fs.statSync(file).size;
+    if (size <= MAX_EVENT_BYTES) return;
+    const fd = fs.openSync(file, 'r');
+    let tail;
+    try {
+      const buf = Buffer.alloc(KEEP_TAIL_BYTES);
+      fs.readSync(fd, buf, 0, KEEP_TAIL_BYTES, size - KEEP_TAIL_BYTES);
+      tail = buf.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    const nl = tail.indexOf('\n');
+    fs.writeFileSync(file, nl >= 0 ? tail.slice(nl + 1) : tail);
+    meta.eventsTruncated = true;
+    writeMeta(meta);
+  } catch { /* keep full log on failure */ }
+}
+
 function finalize(job, status, error) {
   const parsed = parseOutput(job);
+  releaseSlot(job);
   job.status = status;
   job.endedAt = new Date().toISOString();
   job.sessionId = parsed.sessionId || job.sessionId || null;
@@ -56,19 +127,13 @@ function finalize(job, status, error) {
   return job.result;
 }
 
-export function startJob(spec) {
-  const {
-    kind, cmd, args, cwd, env, stdinText = null, shell = false,
-    timeoutMs = config.defaultTimeoutMs, prompt = '', mode = null, detach = false,
-  } = spec;
-  const id = `${kind}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
-  const dir = jobDir(id);
-  fs.mkdirSync(dir, { recursive: true });
-  const stdoutName = kind === 'zcode' ? 'events.jsonl' : 'stdout.log';
-  const outFd = fs.openSync(path.join(dir, stdoutName), 'a');
-  const errFd = fs.openSync(path.join(dir, 'stderr.log'), 'a');
+function spawnChild(meta, { detach }) {
+  const { cmd, args, env, shell, stdinText } = meta.spec;
+  const stdoutName = meta.kind === 'zcode' ? 'events.jsonl' : 'stdout.log';
+  const outFd = fs.openSync(path.join(meta.dir, stdoutName), 'a');
+  const errFd = fs.openSync(path.join(meta.dir, 'stderr.log'), 'a');
   const child = spawn(cmd, args, {
-    cwd,
+    cwd: meta.cwd,
     env: { ...process.env, ...env },
     shell,
     stdio: [stdinText != null ? 'pipe' : 'ignore', outFd, errFd],
@@ -81,19 +146,25 @@ export function startJob(spec) {
     child.stdin.write(stdinText);
     child.stdin.end();
   }
-  const meta = {
-    id, kind, pid: child.pid, status: 'running', cwd, mode, prompt,
-    dir, startedAt: new Date().toISOString(),
-    timeoutAt: Date.now() + timeoutMs,
-    timeoutMs, sessionId: null, exitCode: null, exitedAt: null,
-  };
+  meta.pid = child.pid;
+  meta.status = 'running';
+  meta.timeoutAt = Date.now() + meta.timeoutMs;
   writeMeta(meta);
+  child.on('error', (err) => {
+    try {
+      const m = readMeta(meta.id);
+      if (TERMINAL.has(m.status)) return;
+      m.exitedAt = new Date().toISOString();
+      m.spawnError = String(err);
+      writeMeta(m);
+    } catch { /* ignore */ }
+  });
   if (detach) {
     child.unref();
   } else {
     child.on('exit', (code, signal) => {
       try {
-        const m = readMeta(id);
+        const m = readMeta(meta.id);
         if (TERMINAL.has(m.status)) return;
         m.exitCode = code;
         m.signal = signal || null;
@@ -101,17 +172,88 @@ export function startJob(spec) {
         writeMeta(m);
       } catch { /* job dir removed */ }
     });
-    child.on('error', (err) => {
-      try {
-        const m = readMeta(id);
-        if (TERMINAL.has(m.status)) return;
-        m.exitedAt = new Date().toISOString();
-        m.spawnError = String(err);
-        writeMeta(m);
-      } catch { /* ignore */ }
-    });
   }
-  return { job_id: id, pid: child.pid, status: 'running', timeout_ms: timeoutMs };
+  return child.pid;
+}
+
+function trySpawnLocked(meta, { detach }) {
+  const spawnLock = path.join(meta.dir, 'spawn.lock');
+  try {
+    fs.mkdirSync(spawnLock);
+  } catch {
+    return false;
+  }
+  const fresh = readMeta(meta.id);
+  if (fresh.status !== 'queued') return false;
+  fresh.slot = tryAcquireSlot(fresh);
+  if (fresh.slot == null) {
+    fs.rmSync(spawnLock, { recursive: true, force: true });
+    return false;
+  }
+  try {
+    spawnChild(fresh, { detach });
+  } catch (err) {
+    releaseSlot(fresh);
+    fs.rmSync(spawnLock, { recursive: true, force: true });
+    finalize(fresh, 'failed', String(err));
+    Object.assign(meta, fresh);
+    return true;
+  }
+  Object.assign(meta, fresh);
+  return true;
+}
+
+function findStorageBySession(sessionId) {
+  if (!sessionId) return null;
+  const dir = jobsDir();
+  for (const name of fs.readdirSync(dir)) {
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(dir, name, 'meta.json'), 'utf8'));
+      if (m.sessionId === sessionId && m.storageDir && fs.existsSync(m.storageDir)) return m.storageDir;
+    } catch { /* skip */ }
+  }
+  return null;
+}
+
+export function startJob(spec) {
+  const {
+    kind, cmd, args, cwd, env = {}, stdinText = null, shell = false,
+    timeoutMs = config.defaultTimeoutMs, prompt = '', mode = null, model = null, resume = null, detach = false,
+  } = spec;
+  const id = `${kind}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+  const dir = jobDir(id);
+  fs.mkdirSync(dir, { recursive: true });
+  const jobEnv = { ...env };
+  let storageDir = null;
+  if (kind === 'zcode') {
+    if (model) {
+      jobEnv.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = writeJobProviderConfig(dir, model);
+    }
+    storageDir = (resume && findStorageBySession(resume)) || path.join(dir, 'storage');
+    jobEnv.ZCODE_STORAGE_DIR = storageDir;
+  }
+  const meta = {
+    id, kind, pid: null, status: 'queued', cwd, mode, model, resume, prompt,
+    dir, storageDir, startedAt: new Date().toISOString(),
+    timeoutAt: Date.now() + timeoutMs,
+    timeoutMs, sessionId: null, exitCode: null, exitedAt: null, slot: null,
+    spec: { cmd, args, env: jobEnv, shell, stdinText },
+  };
+  writeMeta(meta);
+  if (kind === 'zcode') {
+    meta.slot = tryAcquireSlot(meta);
+    if (meta.slot == null) {
+      return { job_id: id, status: 'queued', timeout_ms: timeoutMs };
+    }
+  }
+  try {
+    spawnChild(meta, { detach });
+  } catch (err) {
+    releaseSlot(meta);
+    finalize(meta, 'failed', String(err));
+    return { job_id: id, status: 'failed', error: String(err) };
+  }
+  return { job_id: id, pid: meta.pid, status: 'running', timeout_ms: timeoutMs };
 }
 
 export function pollJob(id, { tail = 0 } = {}) {
@@ -119,13 +261,28 @@ export function pollJob(id, { tail = 0 } = {}) {
   if (TERMINAL.has(job.status)) {
     return withTail(job.result, job, tail);
   }
+  if (job.status === 'queued') {
+    if (Date.now() > job.timeoutAt) {
+      return withTail(finalize(job, 'timeout', 'queue deadline exceeded before a worker slot freed up'), job, tail);
+    }
+    if (!trySpawnLocked(job, { detach: true })) {
+      return withTail({
+        status: 'queued',
+        job_id: job.id,
+        kind: job.kind,
+        queued_ms: Date.now() - Date.parse(job.startedAt),
+      }, job, tail);
+    }
+  }
+  capEventLog(job);
   const parsed = parseOutput(job);
   if (parsed.sessionId && parsed.sessionId !== job.sessionId) {
     job.sessionId = parsed.sessionId;
     writeMeta(job);
   }
   if (parsed.terminal) {
-    return withTail(finalize(job, 'done'), job, tail);
+    const status = parsed.terminalError ? 'failed' : 'done';
+    return withTail(finalize(job, status, parsed.terminalError), job, tail);
   }
   if (job.spawnError) {
     return withTail(finalize(job, 'failed', job.spawnError), job, tail);
@@ -161,7 +318,7 @@ function withTail(result, job, tail) {
 export function cancelJob(id) {
   const job = readMeta(id);
   if (TERMINAL.has(job.status)) return job.result;
-  killTree(job.pid);
+  if (job.pid) killTree(job.pid);
   return finalize(job, 'cancelled', 'cancelled by caller');
 }
 
@@ -173,12 +330,36 @@ export function listJobs(limit = 20) {
       const m = JSON.parse(fs.readFileSync(path.join(dir, name, 'meta.json'), 'utf8'));
       metas.push({
         job_id: m.id, kind: m.kind, status: m.status, cwd: m.cwd,
-        started_at: m.startedAt, session_id: m.sessionId,
+        started_at: m.startedAt, session_id: m.sessionId, model: m.model || null,
       });
     } catch { /* skip corrupt */ }
   }
   metas.sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at));
   return metas.slice(0, limit);
+}
+
+export function pruneJobs(olderThanMs) {
+  const dir = jobsDir();
+  const cutoff = Date.now() - olderThanMs;
+  let removed = 0;
+  let kept = 0;
+  for (const name of fs.readdirSync(dir)) {
+    const jobPath = path.join(dir, name);
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(jobPath, 'meta.json'), 'utf8'));
+      const stamp = Date.parse(m.endedAt || m.startedAt);
+      if (TERMINAL.has(m.status) && stamp < cutoff) {
+        if (m.pid && isAlive(m.pid)) { kept++; continue; }
+        fs.rmSync(jobPath, { recursive: true, force: true });
+        removed++;
+      } else {
+        kept++;
+      }
+    } catch {
+      kept++;
+    }
+  }
+  return { removed, kept };
 }
 
 export async function runSync(spec, { pollIntervalMs = 1000 } = {}) {

@@ -23,7 +23,11 @@ zcode-adapter (MCP-сервер + CLI, реестр задач на диске, 
 
 Токен-оптимизация: в контекст возвращается только компактный result
 (summary ≤2000 символов, session_id, changed_files, diffstat); полные NDJSON-логи
-остаются на диске; follow-up через `resume`; бюджеты `timeout_ms`/`max_tool_calls`.
+остаются на диске (кап 10 МБ с ротацией); follow-up через `resume`; бюджеты
+`timeout_ms`/`max_tool_calls`; модель на задачу (`model`: Flash для дешёвой
+разведки, 5.4 для сложного). Ошибка терминальной записи → `failed` + `stderr_tail`.
+ZCode-задачи делят слот воркера (`ZCODE_ADAPTER_MAX_CONCURRENT`, default 1):
+лишние старты получают статус `queued`, `job_poll` продвигает очередь.
 
 ## Требования
 - Node.js ≥ 22.19 (проверено на 24.x), Windows/Linux/macOS.
@@ -67,6 +71,13 @@ node bin/zcode-adapter.mjs poll <job_id>
 :: обратное направление: ZCode → Qwen
 node bin/zcode-adapter.mjs qwen-run --prompt "Напиши тесты для src/foo.ts" --cwd Z:\repo --approval-mode auto
 
+:: дешёвая модель на задачу ($level: low|high|max или disabled|enabled — по спеке модели)
+node bin/zcode-adapter.mjs run --prompt "Изучи src" --mode plan --model account:zai-individual-coding-plan/GLM-5.3-Flash$low
+
+:: диагностика и очистка
+node bin/zcode-adapter.mjs doctor
+node bin/zcode-adapter.mjs prune --older-than 7d
+
 :: MCP-сервер (stdio)
 node bin/zcode-adapter.mjs mcp
 ```
@@ -87,13 +98,18 @@ node bin/zcode-adapter.mjs mcp
 | `QWEN_ADAPTER_APPROVAL_MODE` | `auto` |
 | `ZCODE_ADAPTER_TIMEOUT_MS` | `600000` |
 | `ZCODE_ADAPTER_SUMMARY_CHARS` | `2000` |
+| `ZCODE_ADAPTER_MAX_CONCURRENT` | `1` (параллельных ZCode-задач; остальные queued) |
 
 ## Проверка
 ```
-npm run smoke:mcp                 :: MCP handshake + tools/list + живой zcode_run
-node bin/zcode-adapter.mjs run --prompt "Reply with exactly: ready" --mode plan --timeout 120
-node bin/zcode-adapter.mjs qwen-run --prompt "Reply with exactly: ready" --approval-mode plan --timeout 120
+npm test                          :: юнит-тесты job-механики на fake-рантайме (без квоты, ~15 с)
+npm run smoke:mcp                 :: MCP handshake + tools/list + живой zcode_run (квота)
+npm run smoke:jobs                :: async/cancel/list на живом Qwen (квота)
+npm run smoke:board               :: цикл доски qwen/zcode (без квоты)
+node scripts/verify-model.mjs     :: живая проверка per-job модели + resume (квота, 2 вызова)
+node bin/zcode-adapter.mjs doctor :: диагностика установки
 ```
+CI (GitHub Actions): юнит-тесты на ubuntu/windows × node 22/24 при push/PR в main.
 
 ## Troubleshooting
 - **Qwen: MCP «disconnected» / «Pending approval»** — одобрите сервер проекта:

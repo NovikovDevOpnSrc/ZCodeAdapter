@@ -4,8 +4,9 @@ import { z } from 'zod';
 import {
   ZCODE_MODES, QWEN_MODES,
   delegateZcode, startZcode, delegateQwen, startQwen,
-  pollJob, cancelJob, listJobs,
+  pollJob, cancelJob, listJobs, pruneJobs,
 } from './agents.mjs';
+import { runDoctor } from './doctor.mjs';
 
 const server = new McpServer(
   { name: 'zcode-adapter', version: '0.1.0' },
@@ -44,20 +45,24 @@ function wrap(fn) {
   };
 }
 
+const modelField = z.string().optional().describe('Per-task model override: providerId/modelId[$reasoningLevel], e.g. account:zai-individual-coding-plan/GLM-5.3-Flash$low (cheap research) or …/GLM-5.4$high (complex edits). Without $level the cheapest available level is used. Default: adapter configured model.');
+
 server.registerTool('zcode_run', {
-  description: 'Delegate a subtask to ZCode (GLM) and wait for the compact result. Use for short tasks; for long/parallel work use zcode_start + job_poll.',
+  description: 'Delegate a subtask to ZCode (GLM) and wait for the compact result. Use for short tasks; for long/parallel work use zcode_start + job_poll. ZCode tasks share a worker slot (queue): status may start as queued.',
   inputSchema: {
     ...delegateFields,
     mode: z.enum(ZCODE_MODES).optional().describe('Permission mode: plan (read-only research), edit, build, yolo (default), guarded.'),
+    model: modelField,
     attach: z.array(z.string()).optional().describe('Local file paths to attach to the prompt.'),
   },
 }, wrap(delegateZcode));
 
 server.registerTool('zcode_start', {
-  description: 'Start an async ZCode (GLM) subtask; returns job_id immediately. Poll with job_poll, stop with job_cancel.',
+  description: 'Start an async ZCode (GLM) subtask; returns job_id immediately (status running or queued when the worker slot is busy). Poll with job_poll, stop with job_cancel.',
   inputSchema: {
     ...delegateFields,
     mode: z.enum(ZCODE_MODES).optional(),
+    model: modelField,
     attach: z.array(z.string()).optional(),
   },
 }, wrap(startZcode));
@@ -81,7 +86,7 @@ server.registerTool('qwen_start', {
 }, wrap(startQwen));
 
 server.registerTool('job_poll', {
-  description: 'Poll an async job. Returns status running|done|failed|timeout|cancelled; on completion the compact result (summary, session_id, changed_files, diffstat, log paths).',
+  description: 'Poll an async job. Returns status queued|running|done|failed|timeout|cancelled; on completion the compact result (summary, session_id, changed_files, diffstat, log paths; stderr_tail on failure). Polling also schedules queued jobs when a worker slot frees up.',
   inputSchema: {
     job_id: z.string(),
     events_tail: z.number().int().min(0).max(50).optional().describe('Include last N raw event lines (costs tokens; default 0).'),
@@ -94,9 +99,19 @@ server.registerTool('job_cancel', {
 }, wrap(({ job_id }) => cancelJob(job_id)));
 
 server.registerTool('job_list', {
-  description: 'List recent jobs (id, kind, status, cwd, session_id), newest first.',
+  description: 'List recent jobs (id, kind, status, cwd, session_id, model), newest first.',
   inputSchema: { limit: z.number().int().min(1).max(100).optional() },
 }, wrap(({ limit }) => listJobs(limit || 20)));
+
+server.registerTool('job_prune', {
+  description: 'Remove finished jobs older than the cutoff (logs included). Never touches running/queued jobs.',
+  inputSchema: { older_than_hours: z.number().min(0).optional().describe('Default 168 (7 days). 0 removes all finished jobs.') },
+}, wrap(({ older_than_hours }) => pruneJobs((older_than_hours ?? 168) * 3600 * 1000)));
+
+server.registerTool('doctor', {
+  description: 'Diagnose the bridge: runtime version, login, default model, Qwen CLI, MCP approval, gitignore coverage of secrets, jobs disk usage. Returns checks with ok|warn|fail.',
+  inputSchema: {},
+}, wrap(() => runDoctor()));
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

@@ -9,7 +9,11 @@
   },
   "scripts": {
     "mcp": "node src/mcp-server.mjs",
-    "smoke:mcp": "node scripts/smoke-mcp.mjs"
+    "test": "node scripts/test-jobs.mjs",
+    "doctor": "node bin/zcode-adapter.mjs doctor",
+    "smoke:mcp": "node scripts/smoke-mcp.mjs",
+    "smoke:jobs": "node scripts/smoke-jobs.mjs",
+    "smoke:board": "node scripts/smoke-board.mjs"
   },
   "engines": {
     "node": ">=22.19"
