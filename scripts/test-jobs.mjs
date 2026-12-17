@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -77,6 +78,15 @@ const ra = await waitTerminal(a.job_id);
 check('first job done', ra.status === 'done', ra.status);
 const rb = await waitTerminal(b.job_id);
 check('queued job runs after slot frees', rb.status === 'done', rb.status);
+
+// 6b. cross-process slot limit: two short-lived children start sequentially
+const startOnce = path.join(root, 'scripts', 'start-once.mjs');
+const c1 = JSON.parse(execFileSync(process.execPath, [startOnce, 'FAKE_SLOW'], { encoding: 'utf8', windowsHide: true }));
+const c2 = JSON.parse(execFileSync(process.execPath, [startOnce, 'FAKE_SLOW'], { encoding: 'utf8', windowsHide: true }));
+check('cross-process first running', c1.status === 'running', c1.status);
+check('cross-process second queued', c2.status === 'queued', c2.status);
+cancelJob(c1.job_id);
+cancelJob(c2.job_id);
 
 // 7. per-job model → own provider config + env
 const mj = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 15000, model: 'account:test-plan/GLM-test' });

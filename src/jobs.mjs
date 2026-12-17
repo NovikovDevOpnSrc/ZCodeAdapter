@@ -55,6 +55,13 @@ function locksDir() {
   return dir;
 }
 
+const SLOT_GRACE_MS = 30000;
+
+function slotBusy(owner) {
+  if (owner.workerPid) return isAlive(owner.workerPid);
+  return Date.now() - (owner.createdAt || 0) < SLOT_GRACE_MS;
+}
+
 function tryAcquireSlot(meta) {
   const max = maxConcurrent(meta.kind);
   if (max === Infinity) return 0;
@@ -64,19 +71,43 @@ function tryAcquireSlot(meta) {
       fs.mkdirSync(dir);
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
+      let owner;
       try {
-        const owner = JSON.parse(fs.readFileSync(path.join(dir, 'owner.json'), 'utf8'));
-        if (isAlive(owner.pid)) continue;
-        fs.rmSync(dir, { recursive: true, force: true });
+        owner = JSON.parse(fs.readFileSync(path.join(dir, 'owner.json'), 'utf8'));
+      } catch {
+        owner = { createdAt: Date.now() };
+      }
+      if (slotBusy(owner)) continue;
+      const stale = `${dir}.stale-${crypto.randomBytes(4).toString('hex')}`;
+      try {
+        fs.renameSync(dir, stale);
+      } catch {
+        continue;
+      }
+      fs.rmSync(stale, { recursive: true, force: true });
+      try {
         fs.mkdirSync(dir);
       } catch {
         continue;
       }
     }
-    fs.writeFileSync(path.join(dir, 'owner.json'), JSON.stringify({ pid: process.pid, jobId: meta.id }));
+    fs.writeFileSync(path.join(dir, 'owner.json'), JSON.stringify({
+      pid: process.pid, workerPid: null, jobId: meta.id, createdAt: Date.now(),
+    }));
     return i;
   }
   return null;
+}
+
+export function updateSlotWorker(meta, workerPid) {
+  if (meta.slot == null || maxConcurrent(meta.kind) === Infinity) return;
+  const file = path.join(locksDir(), `${meta.kind}-${meta.slot}`, 'owner.json');
+  try {
+    const owner = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (owner.jobId !== meta.id) return;
+    owner.workerPid = workerPid;
+    fs.writeFileSync(file, JSON.stringify(owner));
+  } catch { /* slot already released */ }
 }
 
 function releaseSlot(meta) {
@@ -150,6 +181,7 @@ function spawnChild(meta, { detach }) {
   meta.status = 'running';
   meta.timeoutAt = Date.now() + meta.timeoutMs;
   writeMeta(meta);
+  updateSlotWorker(meta, child.pid);
   child.on('error', (err) => {
     try {
       const m = readMeta(meta.id);
