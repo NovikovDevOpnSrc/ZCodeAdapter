@@ -9,9 +9,25 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.env.ZCODE_RUNTIME_PATH = path.join(root, 'scripts', 'fake-runtime.mjs');
 process.env.ZCODE_ADAPTER_STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-test-'));
 process.env.ZCODE_ADAPTER_MAX_CONCURRENT = '1';
+process.env.ZCODE_ADAPTER_TEST_SLOT_DELAY = '1';
 
 const { delegateZcode, startZcode, pollJob, cancelJob, pruneJobs } = await import('../src/agents.mjs');
 const { jobsDir } = await import('../src/config.mjs');
+const { killTree } = await import('../src/jobs.mjs');
+const TERM = new Set(['done', 'failed', 'timeout', 'cancelled', 'blocked']);
+function alivePid(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); } catch (e) { return e.code === 'EPERM'; }
+  if (process.platform === 'linux') {
+    try {
+      const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const c = st.lastIndexOf(')');
+      if (st.slice(c + 2, c + 3) === 'Z') return false;
+    } catch { return false; }
+  }
+  return true;
+}
+const metaOf = (id) => JSON.parse(fs.readFileSync(path.join(jobsDir(), id, 'meta.json'), 'utf8'));
 const { parseQwenStdout, snapshotGit, gitDelta, buildResult } = await import('../src/extract.mjs');
 const { parseModelSelection } = await import('../src/init.mjs');
 
@@ -416,12 +432,116 @@ await new Promise((res) => {
   seeder.on('exit', res);
 });
 
+// 17a/17b. linux timing: zombie-aware kill (deadline without polls, cancel latency)
+if (process.platform === 'linux') {
+  const h1 = startZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 3000 });
+  const t1 = Date.now();
+  let m1 = null;
+  while (Date.now() - t1 < 15000) {
+    m1 = metaOf(h1.job_id);
+    if (TERM.has(m1.status)) break;
+    await sleep(50);
+  }
+  const dt1 = Date.now() - t1;
+  check('linux: deadline no polls <=4.5s', m1?.status === 'timeout' && dt1 <= 4500, `${m1?.status} ${dt1}ms`);
+  check('linux: kill_confirmed not false when dead', m1?.result?.kill_confirmed !== false, String(m1?.result?.kill_confirmed));
+  const h2 = startZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 60000 });
+  await sleep(800);
+  const t2 = Date.now();
+  const c2 = cancelJob(h2.job_id);
+  const dt2 = Date.now() - t2;
+  const m2 = metaOf(h2.job_id);
+  check('linux: cancel <=1.5s', c2.status === 'cancelled' && dt2 <= 1500, `${c2.status} ${dt2}ms`);
+  check('linux: cancel confirmed + processes dead', c2.kill_confirmed !== false && !alivePid(m2.pid) && !alivePid(m2.supervisorPid), `confirmed=${c2.kill_confirmed}`);
+}
+
+// 17c. slot protocol stress: MAX=1, 3 in flight, >=500 jobs, random slot delays
+const stressAnomalies = [];
+const stressActive = new Map();
+let stressDone = 0;
+const stressStart = Date.now();
+while (stressDone + stressActive.size < 520 && Date.now() - stressStart < 300000) {
+  while (stressActive.size < 3 && stressDone + stressActive.size < 520) {
+    try {
+      const r = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 20000 });
+      stressActive.set(r.job_id, { tStart: Date.now(), firstRunningAt: r.status === 'running' ? Date.now() : null, last: r.status });
+    } catch (e) {
+      stressAnomalies.push(`START_THROWS ${e.message}`);
+    }
+  }
+  for (const [id, j] of [...stressActive]) {
+    let r;
+    try { r = pollJob(id); } catch (e) { stressAnomalies.push(`POLL_THROWS ${e.message}`); stressActive.delete(id); continue; }
+    j.last = r.status;
+    if (r.status === 'running' && !j.firstRunningAt) j.firstRunningAt = Date.now();
+    if (TERM.has(r.status)) {
+      stressActive.delete(id);
+      stressDone++;
+      if (r.status !== 'done') stressAnomalies.push(`WRONG_STATUS ${id} ${r.status}`);
+      continue;
+    }
+    const anyoneRunning = [...stressActive.values()].some((x) => x !== j && x.last === 'running');
+    if (r.status === 'queued' && Date.now() - j.tStart > 3000 && !anyoneRunning) stressAnomalies.push(`QUEUED_IDLE ${id}`);
+    if (r.status === 'running' && Date.now() - j.firstRunningAt > 8000) stressAnomalies.push(`RUNNING_LONG ${id}`);
+  }
+  if (stressAnomalies.length) break;
+  await sleep(10 + Math.floor(Math.random() * 40));
+}
+for (const id of stressActive.keys()) { try { cancelJob(id); } catch { /* cleanup */ } }
+check('stress: no anomalies', stressAnomalies.length === 0, stressAnomalies.slice(0, 3).join('; '));
+check('stress: >=500 jobs done', stressDone >= 500, String(stressDone));
+check('stress: no slot dir left', !fs.existsSync(path.join(process.env.ZCODE_ADAPTER_STATE, 'locks', 'zcode-0')));
+
+// 17d. cancel queued job racing promotion: no worker may run after cancel
+let raceBad = 0;
+for (let i = 0; i < 40; i++) {
+  const cb = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 20000 });
+  const cq = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 20000 });
+  await sleep(Math.floor(Math.random() * 350));
+  cancelJob(cq.job_id);
+  await waitTerminal(cb.job_id, 20000);
+  await sleep(150);
+  const cqMeta = metaOf(cq.job_id);
+  if ((cqMeta.status !== 'cancelled' && cqMeta.status !== 'done') || alivePid(cqMeta.pid) || alivePid(cqMeta.supervisorPid)) raceBad++;
+}
+check('cancel/promotion race: no live workers after cancel', raceBad === 0, `${raceBad}/40`);
+
+// 17e. supervisor finalizes from terminal record even without exit event
+const rhang = startZcode({ prompt: 'FAKE_RESULT_HANG', mode: 'plan', timeout_ms: 20000 });
+await sleep(2500);
+const rhangMeta = metaOf(rhang.job_id);
+check('supervisor finalizes result without exit (no polls)', rhangMeta.status === 'done', rhangMeta.status);
+if (rhangMeta.pid) killTree(rhangMeta.pid, { group: process.platform !== 'win32' });
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');
 const sel2 = parseModelSelection('account:p/GLM-x');
 check('model without level', !sel2.options);
 
+if (failures > 0) {
+  console.log('=== DIAGNOSTICS ===');
+  const locks = path.join(process.env.ZCODE_ADAPTER_STATE, 'locks');
+  try {
+    for (const d of fs.readdirSync(locks)) {
+      let owner = '(no owner.json)';
+      try { owner = fs.readFileSync(path.join(locks, d, 'owner.json'), 'utf8'); } catch { /* missing */ }
+      console.log('LOCK', d, owner);
+    }
+  } catch { /* no locks dir */ }
+  try {
+    for (const j of fs.readdirSync(jobsDir())) {
+      try {
+        const m = metaOf(j);
+        console.log('JOB', j, JSON.stringify({ status: m.status, slot: m.slot, pid: m.pid, supervisorPid: m.supervisorPid, exitedAt: m.exitedAt, timeoutAt: m.timeoutAt }));
+      } catch { /* skip */ }
+    }
+  } catch { /* no jobs */ }
+  if (process.platform === 'linux') {
+    try { console.log(execFileSync('ps', ['-eo', 'pid,ppid,stat,etime,cmd'], { encoding: 'utf8' })); } catch { /* ps unavailable */ }
+  }
+  console.log('=== END DIAGNOSTICS ===');
+}
 fs.rmSync(process.env.ZCODE_ADAPTER_STATE, { recursive: true, force: true });
 console.log(failures === 0 ? 'UNIT TESTS OK' : `UNIT TESTS FAILED (${failures})`);
 process.exit(failures === 0 ? 0 : 1);

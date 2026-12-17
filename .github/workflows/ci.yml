@@ -23,3 +23,11 @@ jobs:
       - run: npm ci
       - run: node scripts/test-jobs.mjs
       - run: node scripts/smoke-mcp.mjs --list-only
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zca-diagnostics-${{ matrix.os }}-${{ matrix.node }}
+          path: |
+            /tmp/zca-test-*
+            /tmp/zca-big-*
+          if-no-files-found: ignore

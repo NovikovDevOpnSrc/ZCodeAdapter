@@ -57,7 +57,10 @@ if (prompt.includes('FAKE_WRITE')) {
   out({ type: 'result', sessionId: 'sess_fake', response: 'written' });
   process.exit(0);
 }
-if (prompt.includes('FAKE_HANG')) {
+if (prompt.includes('FAKE_RESULT_HANG')) {
+  out({ type: 'result', sessionId: 'sess_fake', response: 'result without exit' });
+  setInterval(() => {}, 1000);
+} else if (prompt.includes('FAKE_HANG')) {
   setInterval(() => {}, 1000);
 } else if (prompt.includes('FAKE_SLOW')) {
   setTimeout(() => {
