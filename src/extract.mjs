@@ -327,7 +327,7 @@ export function buildResult({ job, parsed, status, error }) {
   if (status !== 'done') {
     const tail = tailFile(result.stderr_log)
       .split('\n')
-      .filter((l) => !/Warning|\(node:\d+\)/.test(l))
+      .filter((l) => !/^\(node:\d+\)/.test(l))
       .join('\n');
     if (tail.trim()) result.stderr_tail = tail.trim();
   }

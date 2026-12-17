@@ -2,12 +2,19 @@
 // Test double for zcode.cjs: emits NDJSON like the real headless runtime.
 // Behavior is driven by markers in the prompt; no model calls, no quota.
 import fs from 'node:fs';
+import path from 'node:path';
 const args = process.argv.slice(2);
 const p = args.indexOf('-p');
 const prompt = p >= 0 ? args[p + 1] : '';
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 
 out({ type: 'system', subtype: 'init', sessionId: 'sess_fake' });
+
+if (prompt.includes('FAKE_CACHE') && process.env.ZCODE_STORAGE_DIR) {
+  const d = path.join(process.env.ZCODE_STORAGE_DIR, 'cli', 'plugins', 'cache');
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'p.txt'), 'plugin');
+}
 
 if (prompt.includes('FAKE_OK')) {
   out({ type: 'result', sessionId: 'sess_fake', response: 'ok', usage: { totalTokens: 1 } });

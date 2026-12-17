@@ -12,7 +12,7 @@ process.env.ZCODE_ADAPTER_MAX_CONCURRENT = '1';
 
 const { delegateZcode, startZcode, pollJob, cancelJob, pruneJobs } = await import('../src/agents.mjs');
 const { jobsDir } = await import('../src/config.mjs');
-const { parseQwenStdout, snapshotGit, gitDelta } = await import('../src/extract.mjs');
+const { parseQwenStdout, snapshotGit, gitDelta, buildResult } = await import('../src/extract.mjs');
 const { parseModelSelection } = await import('../src/init.mjs');
 
 let failures = 0;
@@ -293,6 +293,50 @@ const subDelta = gitDelta(mainRepo, subSnap);
 check('worker edit detected with dirty submodule', subDelta?.changed_files?.includes('a.txt'), JSON.stringify(subDelta?.changed_files));
 fs.rmSync(mainRepo, { recursive: true, force: true });
 fs.rmSync(subSrc, { recursive: true, force: true });
+
+// 14a. runSync via supervisor: budget handoff, then deadline enforced without polls
+const hangRun = await delegateZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 3000, maxWaitMs: 1500 });
+check('run budget handoff → running', hangRun.status === 'running' && !!hangRun.job_id, hangRun.status);
+await sleep(7000);
+const hangAfter = pollJob(hangRun.job_id);
+check('no polls: supervisor enforced timeout', hangAfter.status === 'timeout', hangAfter.status);
+const hangMeta = JSON.parse(fs.readFileSync(path.join(jobsDir(), hangRun.job_id, 'meta.json'), 'utf8'));
+let hangWorkerDead = false;
+try { process.kill(hangMeta.pid, 0); } catch { hangWorkerDead = true; }
+check('hang worker dead after handoff', hangWorkerDead);
+
+// 14b. missing worker binary → failed, adapter process survives
+const missing = JSON.parse(execFileSync(process.execPath, [startOnce, 'FAKE_OK'], {
+  encoding: 'utf8', windowsHide: true,
+  env: { ...process.env, ZCODE_NODE: path.join(os.tmpdir(), 'zca-missing-node.exe') },
+}));
+check('missing binary → failed', missing.status === 'failed', JSON.stringify(missing).slice(0, 120));
+
+// 14c. exit_code captured on the run path
+const okRun = await delegateZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 15000 });
+check('run path exit_code 0', okRun.status === 'done' && okRun.exit_code === 0, `${okRun.status} exit=${okRun.exit_code}`);
+
+// 14d. stderr_tail keeps lines that merely mention Warning
+const tailDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-tail-'));
+fs.writeFileSync(path.join(tailDir, 'stderr.log'), '(node:1) Warning: noise\nError: real problem with Warning word\n');
+const tailRes = buildResult({
+  job: { id: 'tail', kind: 'zcode', cwd: tailDir, dir: tailDir, exitCode: 1 },
+  parsed: { terminal: null, denials: [], projectionStatus: null, sessionId: null, tokens: null },
+  status: 'failed', error: 'x',
+});
+check('stderr_tail keeps Warning-word line', /real problem with Warning/.test(tailRes.stderr_tail || '') && !/\(node:1\)/.test(tailRes.stderr_tail || ''), tailRes.stderr_tail);
+fs.rmSync(tailDir, { recursive: true, force: true });
+
+// 14e. storage template rebuilt on runtime version change
+const tplDir = path.join(process.env.ZCODE_ADAPTER_STATE, 'storage-template');
+fs.mkdirSync(path.join(tplDir, 'cli', 'plugins', 'cache'), { recursive: true });
+fs.writeFileSync(path.join(tplDir, 'cli', 'plugins', 'cache', 'x.txt'), 'old');
+fs.writeFileSync(path.join(tplDir, 'runtime-version'), 'old-version');
+const cacheJob = await delegateZcode({ prompt: 'FAKE_CACHE FAKE_OK', mode: 'plan', timeout_ms: 15000 });
+check('cache job done', cacheJob.status === 'done', cacheJob.status);
+const cacheStorage = path.join(jobsDir(), cacheJob.job_id, 'storage', 'cli', 'plugins', 'cache');
+check('stale template not linked', fs.existsSync(path.join(cacheStorage, 'p.txt')) && !fs.existsSync(path.join(cacheStorage, 'x.txt')));
+check('template reseeded with new version', fs.readFileSync(path.join(tplDir, 'runtime-version'), 'utf8').trim() !== 'old-version' && fs.existsSync(path.join(tplDir, 'cli', 'plugins', 'cache', 'p.txt')));
 
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');

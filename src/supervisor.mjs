@@ -20,12 +20,15 @@ try {
 if (['done', 'failed', 'timeout', 'cancelled', 'blocked'].includes(meta.status)) process.exit(0);
 
 let child;
+let childExited = false;
+let terminalSeenAt = null;
 try {
   child = spawnChild(meta, { detach: false });
 } catch (err) {
   finalize(meta, 'failed', String(err));
   process.exit(1);
 }
+child.on('exit', () => { childExited = true; });
 
 let finished = false;
 function finish(status, error, extra = {}) {
@@ -61,6 +64,10 @@ function checkInner() {
       ? parseZcodeEvents(`${m.dir}/events.jsonl`)
       : parseQwenStdout(`${m.dir}/stdout.log`);
     if (parsed.terminal) {
+      if (!childExited && !m.exitedAt) {
+        terminalSeenAt ??= Date.now();
+        if (Date.now() - terminalSeenAt < 2000) return;
+      }
       const { status, error } = terminalStatus(parsed);
       return finish(status, error);
     }
@@ -73,7 +80,7 @@ function checkInner() {
   }
 }
 
-const timer = setInterval(check, 300);
+setInterval(check, 300);
 child.on('exit', () => setTimeout(check, 50));
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, () => {

@@ -278,6 +278,12 @@ export function spawnChild(meta, { detach }) {
     windowsHide: true,
   });
   fs.closeSync(logFd);
+  sup.on('error', (err) => {
+    try {
+      const m = readMeta(meta.id);
+      if (!TERMINAL.has(m.status)) finalize(m, 'failed', String(err));
+    } catch { /* job dir removed */ }
+  });
   sup.unref();
   meta.supervisorPid = sup.pid;
   meta.supervisorStartedAt = new Date().toISOString();
@@ -349,20 +355,45 @@ function storageTemplateDir() {
   return path.join(config.stateDir, 'storage-template');
 }
 
+let cachedRuntimeVersion = null;
+function runtimeVersion() {
+  if (cachedRuntimeVersion != null) return cachedRuntimeVersion;
+  try {
+    const r = spawnSync(config.nodeBin, [config.runtimePath, '--version'], {
+      encoding: 'utf8', timeout: 20000, windowsHide: true,
+    });
+    cachedRuntimeVersion = r.status === 0 ? r.stdout.trim() : 'unknown';
+  } catch {
+    cachedRuntimeVersion = 'unknown';
+  }
+  return cachedRuntimeVersion;
+}
+
 function prepareStorageFromTemplate(storageDir) {
-  const tpl = path.join(storageTemplateDir(), 'cli', 'plugins');
-  if (!fs.existsSync(path.join(tpl, 'cache'))) return;
-  hardlinkTree(tpl, path.join(storageDir, 'cli', 'plugins'));
+  const tpl = storageTemplateDir();
+  if (!fs.existsSync(path.join(tpl, 'cli', 'plugins', 'cache'))) return;
+  try {
+    if (fs.readFileSync(path.join(tpl, 'runtime-version'), 'utf8').trim() !== runtimeVersion()) return;
+  } catch {
+    return;
+  }
+  hardlinkTree(path.join(tpl, 'cli', 'plugins'), path.join(storageDir, 'cli', 'plugins'));
 }
 
 function seedStorageTemplate(job) {
   if (job.kind !== 'zcode' || !job.storageDir) return;
   const tpl = storageTemplateDir();
-  if (fs.existsSync(path.join(tpl, 'cli', 'plugins', 'cache'))) return;
   const src = path.join(job.storageDir, 'cli', 'plugins');
   if (!fs.existsSync(path.join(src, 'cache'))) return;
+  const ver = runtimeVersion();
   try {
+    if (fs.existsSync(path.join(tpl, 'cli', 'plugins', 'cache'))) {
+      const marker = path.join(tpl, 'runtime-version');
+      if (fs.existsSync(marker) && fs.readFileSync(marker, 'utf8').trim() === ver) return;
+      fs.rmSync(tpl, { recursive: true, force: true });
+    }
     hardlinkTree(src, path.join(tpl, 'cli', 'plugins'));
+    fs.writeFileSync(path.join(tpl, 'runtime-version'), ver);
   } catch { /* template seeding is best-effort */ }
 }
 
@@ -427,6 +458,12 @@ export function startJob(spec) {
     if (meta.slot == null) {
       return { job_id: id, status: 'queued', timeout_ms: timeoutMs };
     }
+  }
+  if (path.isAbsolute(cmd) && !fs.existsSync(cmd)) {
+    const error = `worker binary not found: ${cmd}`;
+    releaseSlot(meta);
+    finalize(meta, 'failed', error);
+    return { job_id: id, status: 'failed', error };
   }
   try {
     spawnChild(meta, { detach });
@@ -582,7 +619,7 @@ export function pruneJobs(olderThanMs, storageTtlMs = 24 * 3600 * 1000) {
 }
 
 export async function runSync(spec, { pollIntervalMs = 500, maxWaitMs = Infinity, signal = null } = {}) {
-  const { job_id } = startJob({ ...spec, detach: false });
+  const { job_id } = startJob({ ...spec, detach: true });
   const deadline = Date.now() + maxWaitMs;
   for (;;) {
     if (signal?.aborted) {
