@@ -268,6 +268,32 @@ check('delta 300 files < 1s', deltaMs < 1000, `${deltaMs}ms`);
 check('delta capped at 50 with truncated flag', bigDelta?.changed_files_truncated === true && bigDelta?.changed_files.length === 50, String(bigDelta?.changed_files?.length));
 fs.rmSync(bigRepo, { recursive: true, force: true });
 
+// 9h. dirty submodule must not null the hash batch; worker edit of pre-dirtied file detected
+const subSrc = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-sub-'));
+const mainRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-main-'));
+const gm = (args, cwd) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8', windowsHide: true });
+gm(['init', '-q'], subSrc);
+fs.writeFileSync(path.join(subSrc, 's.txt'), 'sub base\n');
+gm(['add', '-A'], subSrc);
+gm(['commit', '-qm', 'init'], subSrc);
+gm(['init', '-q'], mainRepo);
+fs.writeFileSync(path.join(mainRepo, 'a.txt'), 'base\n');
+gm(['add', '-A'], mainRepo);
+gm(['commit', '-qm', 'init'], mainRepo);
+execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', subSrc, 'sub'], { cwd: mainRepo, encoding: 'utf8', windowsHide: true });
+gm(['commit', '-qm', 'add submodule'], mainRepo);
+fs.writeFileSync(path.join(mainRepo, 'sub', 'dirty.txt'), 'untracked in sub\n');
+fs.writeFileSync(path.join(mainRepo, 'a.txt'), 'base\npre-dirt\n');
+const subSnap = path.join(process.env.ZCODE_ADAPTER_STATE, 'sub-snapshot.json');
+snapshotGit(mainRepo, subSnap);
+const snapObj = JSON.parse(fs.readFileSync(subSnap, 'utf8'));
+check('submodule batch: a.txt hashed', typeof snapObj.hashes['a.txt'] === 'string' && snapObj.hashes['a.txt'].length > 0, String(snapObj.hashes['a.txt']));
+fs.writeFileSync(path.join(mainRepo, 'a.txt'), 'base\npre-dirt\nworker edit\n');
+const subDelta = gitDelta(mainRepo, subSnap);
+check('worker edit detected with dirty submodule', subDelta?.changed_files?.includes('a.txt'), JSON.stringify(subDelta?.changed_files));
+fs.rmSync(mainRepo, { recursive: true, force: true });
+fs.rmSync(subSrc, { recursive: true, force: true });
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

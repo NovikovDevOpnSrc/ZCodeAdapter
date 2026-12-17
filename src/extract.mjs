@@ -163,10 +163,19 @@ function parsePorcelainZ(raw) {
 
 const MAX_HASH_FILES = 500;
 
+function hashOne(cwd, p) {
+  try { return git(cwd, ['hash-object', '--', p]).trim(); } catch { return null; }
+}
+
 function hashMany(cwd, paths) {
   const out = {};
-  const usable = paths.filter((p) => !p.includes('\n'));
-  for (const p of paths) if (p.includes('\n')) out[p] = null;
+  const usable = [];
+  for (const p of paths) {
+    let ok = false;
+    try { ok = !p.includes('\n') && fs.statSync(path.join(cwd, p)).isFile(); } catch { ok = false; }
+    if (ok) usable.push(p);
+    else out[p] = null;
+  }
   if (!usable.length) return out;
   try {
     const res = execFileSync('git', ['hash-object', '--stdin-paths'], {
@@ -176,7 +185,7 @@ function hashMany(cwd, paths) {
     const hashes = res.split('\n').map((s) => s.trim()).filter(Boolean);
     usable.forEach((p, i) => { out[p] = hashes[i] ?? null; });
   } catch {
-    for (const p of usable) out[p] = null;
+    for (const p of usable.slice(0, MAX_HASH_FILES)) out[p] = hashOne(cwd, p);
   }
   return out;
 }
