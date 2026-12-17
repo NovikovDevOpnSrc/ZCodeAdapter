@@ -338,6 +338,45 @@ const cacheStorage = path.join(jobsDir(), cacheJob.job_id, 'storage', 'cli', 'pl
 check('stale template not linked', fs.existsSync(path.join(cacheStorage, 'p.txt')) && !fs.existsSync(path.join(cacheStorage, 'x.txt')));
 check('template reseeded with new version', fs.readFileSync(path.join(tplDir, 'runtime-version'), 'utf8').trim() !== 'old-version' && fs.existsSync(path.join(tplDir, 'cli', 'plugins', 'cache', 'p.txt')));
 
+// 14f. plugin marketplace fingerprint change reseeds the template
+const mktJob = await delegateZcode({ prompt: 'FAKE_CACHE FAKE_MKT FAKE_OK', mode: 'plan', timeout_ms: 15000 });
+check('mkt job done', mktJob.status === 'done', mktJob.status);
+const marker1 = fs.readFileSync(path.join(tplDir, 'runtime-version'), 'utf8').trim();
+check('template has marketplace v1', fs.readFileSync(path.join(tplDir, 'cli', 'plugins', 'marketplaces', 'm.json'), 'utf8') === 'v1');
+const mktJob2 = await delegateZcode({ prompt: 'FAKE_CACHE FAKE_MKT2 FAKE_OK', mode: 'plan', timeout_ms: 15000 });
+check('mkt2 job done', mktJob2.status === 'done', mktJob2.status);
+const marker2 = fs.readFileSync(path.join(tplDir, 'runtime-version'), 'utf8').trim();
+check('plugin fingerprint change reseeds template', marker2 !== marker1 && fs.readFileSync(path.join(tplDir, 'cli', 'plugins', 'marketplaces', 'm.json'), 'utf8') === 'v2', marker2);
+
+// 15b. stale spawn.lock recovered atomically (rename), queued job completes
+const blk = startZcode({ prompt: 'FAKE_SLOW', mode: 'plan', timeout_ms: 30000 });
+const qq = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 30000 });
+check('15b second queued', qq.status === 'queued', qq.status);
+const qDir = path.join(jobsDir(), qq.job_id);
+fs.mkdirSync(path.join(qDir, 'spawn.lock'));
+const past = new Date(Date.now() - 11000);
+fs.utimesSync(path.join(qDir, 'spawn.lock'), past, past);
+await waitTerminal(blk.job_id);
+const qqResult = await waitTerminal(qq.job_id, 20000);
+check('stale spawn.lock recovered → done', qqResult.status === 'done', qqResult.status);
+check('no stale lock leftovers', !fs.readdirSync(qDir).some((n) => n.includes('.stale-')));
+
+// 15d. runtimeVersion disk cache keyed by runtime mtime/size
+const { runtimeVersion } = await import('../src/jobs.mjs');
+const { pathToFileURL } = await import('node:url');
+runtimeVersion();
+const rvCache = path.join(process.env.ZCODE_ADAPTER_STATE, 'runtime-version-cache.json');
+const rst = fs.statSync(process.env.ZCODE_RUNTIME_PATH);
+fs.writeFileSync(rvCache, JSON.stringify({ key: `${rst.mtimeMs}:${rst.size}`, version: 'cached-test' }));
+const jobsUrl = pathToFileURL(path.join(root, 'src', 'jobs.mjs')).href;
+const rvCode = `import {runtimeVersion} from ${JSON.stringify(jobsUrl)}; console.log(runtimeVersion());`;
+const childOut = execFileSync(process.execPath, ['--input-type=module', '-e', rvCode], { encoding: 'utf8', windowsHide: true }).trim();
+check('disk cache hit (no probe)', childOut === 'cached-test', childOut);
+const future = new Date(Date.now() + 5000);
+fs.utimesSync(process.env.ZCODE_RUNTIME_PATH, future, future);
+const childOut2 = execFileSync(process.execPath, ['--input-type=module', '-e', rvCode], { encoding: 'utf8', windowsHide: true }).trim();
+check('runtime mtime change invalidates cache', childOut2 !== 'cached-test' && childOut2.length > 0, childOut2.slice(0, 60));
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

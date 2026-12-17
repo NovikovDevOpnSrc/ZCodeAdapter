@@ -302,7 +302,9 @@ function trySpawnLocked(meta, { detach }) {
       const m = readMeta(meta.id);
       const supDead = !m.supervisorPid || !isAlive(m.supervisorPid);
       if (m.status === 'queued' && !m.pid && supDead && Date.now() - st.mtimeMs > 10000) {
-        fs.rmSync(spawnLock, { recursive: true, force: true });
+        const stale = `${spawnLock}.stale-${crypto.randomBytes(4).toString('hex')}`;
+        fs.renameSync(spawnLock, stale);
+        fs.rmSync(stale, { recursive: true, force: true });
         fs.mkdirSync(spawnLock);
       } else {
         return false;
@@ -368,24 +370,73 @@ function storageTemplateDir() {
 }
 
 let cachedRuntimeVersion = null;
-function runtimeVersion() {
+export function runtimeVersion() {
   if (cachedRuntimeVersion != null) return cachedRuntimeVersion;
+  const cacheFile = path.join(config.stateDir, 'runtime-version-cache.json');
+  let key = null;
+  try {
+    const st = fs.statSync(config.runtimePath);
+    key = `${st.mtimeMs}:${st.size}`;
+  } catch { /* runtime missing */ }
+  if (key) {
+    try {
+      const c = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      if (c.key === key && typeof c.version === 'string') {
+        cachedRuntimeVersion = c.version;
+        return cachedRuntimeVersion;
+      }
+    } catch { /* no usable cache */ }
+  }
+  let ver = 'unknown';
   try {
     const r = spawnSync(config.nodeBin, [config.runtimePath, '--version'], {
       encoding: 'utf8', timeout: 20000, windowsHide: true,
     });
-    cachedRuntimeVersion = r.status === 0 ? r.stdout.trim() : 'unknown';
-  } catch {
-    cachedRuntimeVersion = 'unknown';
+    if (r.status === 0) ver = r.stdout.trim();
+  } catch { /* unknown */ }
+  cachedRuntimeVersion = ver;
+  if (key) {
+    try {
+      fs.mkdirSync(config.stateDir, { recursive: true });
+      fs.writeFileSync(cacheFile, JSON.stringify({ key, version: ver }));
+    } catch { /* best-effort */ }
   }
-  return cachedRuntimeVersion;
+  return ver;
+}
+
+function pluginFingerprint(storageDir) {
+  const root = path.join(storageDir, 'cli', 'plugins', 'marketplaces');
+  const h = crypto.createHash('sha256');
+  let found = false;
+  const walk = (d, rel) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(p, r);
+      else {
+        try { h.update(r); h.update(fs.readFileSync(p)); found = true; } catch { /* skip */ }
+      }
+    }
+  };
+  walk(root, '');
+  return found ? h.digest('hex').slice(0, 16) : 'none';
+}
+
+function templateMarker(storageDir) {
+  return `${runtimeVersion()}:${pluginFingerprint(storageDir)}`;
 }
 
 function prepareStorageFromTemplate(storageDir) {
   const tpl = storageTemplateDir();
   if (!fs.existsSync(path.join(tpl, 'cli', 'plugins', 'cache'))) return;
   try {
-    if (fs.readFileSync(path.join(tpl, 'runtime-version'), 'utf8').trim() !== runtimeVersion()) return;
+    if (fs.readFileSync(path.join(tpl, 'runtime-version'), 'utf8').trim() !== templateMarker(tpl)) return;
   } catch {
     return;
   }
@@ -397,15 +448,15 @@ function seedStorageTemplate(job) {
   const tpl = storageTemplateDir();
   const src = path.join(job.storageDir, 'cli', 'plugins');
   if (!fs.existsSync(path.join(src, 'cache'))) return;
-  const ver = runtimeVersion();
+  const marker = templateMarker(job.storageDir);
   try {
     if (fs.existsSync(path.join(tpl, 'cli', 'plugins', 'cache'))) {
-      const marker = path.join(tpl, 'runtime-version');
-      if (fs.existsSync(marker) && fs.readFileSync(marker, 'utf8').trim() === ver) return;
+      const markerFile = path.join(tpl, 'runtime-version');
+      if (fs.existsSync(markerFile) && fs.readFileSync(markerFile, 'utf8').trim() === marker) return;
       fs.rmSync(tpl, { recursive: true, force: true });
     }
     hardlinkTree(src, path.join(tpl, 'cli', 'plugins'));
-    fs.writeFileSync(path.join(tpl, 'runtime-version'), ver);
+    fs.writeFileSync(path.join(tpl, 'runtime-version'), marker);
   } catch { /* template seeding is best-effort */ }
 }
 

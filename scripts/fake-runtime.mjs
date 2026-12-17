@@ -15,6 +15,11 @@ if (prompt.includes('FAKE_CACHE') && process.env.ZCODE_STORAGE_DIR) {
   fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(d, 'p.txt'), 'plugin');
 }
+if ((prompt.includes('FAKE_MKT') || prompt.includes('FAKE_MKT2')) && process.env.ZCODE_STORAGE_DIR) {
+  const d = path.join(process.env.ZCODE_STORAGE_DIR, 'cli', 'plugins', 'marketplaces');
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'm.json'), prompt.includes('FAKE_MKT2') ? 'v2' : 'v1');
+}
 
 if (prompt.includes('FAKE_OK')) {
   out({ type: 'result', sessionId: 'sess_fake', response: 'ok', usage: { totalTokens: 1 } });
@@ -43,7 +48,7 @@ if (prompt.includes('FAKE_EXIT1')) {
   process.exit(1);
 }
 if (prompt.includes('FAKE_BUDGET')) {
-  process.stderr.write('(node:999) Warning: fake node warning\n');
+  process.stderr.write('Warning: Node.js 24.22.1 can cause high temporary memory usage during shell safety checks. Upgrade to Node.js 26.12.1. Qwen Code will continue normally.\n');
   process.stderr.write(JSON.stringify({ error: { type: 'FatalBudgetExceededError', message: 'max-wall-time exceeded', code: 55 } }) + '\n');
   process.exit(55);
 }
