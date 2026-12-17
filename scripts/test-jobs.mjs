@@ -212,6 +212,16 @@ const gcall = await greq('tools/call', { name: 'zcode_run', arguments: { prompt:
 check('recursion guard rejects delegation', gcall.result?.isError === true && /recursive/.test(gcall.result?.content?.[0]?.text || ''), JSON.stringify(gcall.result).slice(0, 120));
 guard.kill();
 
+// 9d. 40K prompt via prompt.md (no ENAMETOOLONG); meta slimmed after spawn
+const longPrompt = 'FAKE_OK ' + 'x'.repeat(40000);
+const lp = await delegateZcode({ prompt: longPrompt, mode: 'plan', timeout_ms: 15000 });
+check('40K prompt done', lp.status === 'done', lp.status);
+const ldir = path.dirname(lp.events_log);
+check('prompt.md written', fs.existsSync(path.join(ldir, 'prompt.md')));
+const lmeta = JSON.parse(fs.readFileSync(path.join(ldir, 'meta.json'), 'utf8'));
+check('meta prompt truncated', lmeta.prompt.length <= 2000, String(lmeta.prompt.length));
+check('meta spec stripped', !lmeta.spec.args && lmeta.spec.stdinText == null);
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

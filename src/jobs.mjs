@@ -238,6 +238,10 @@ function spawnWorker(meta) {
   meta.pid = child.pid;
   meta.status = 'running';
   meta.timeoutAt = Date.now() + meta.timeoutMs;
+  const slimSpec = { ...meta.spec };
+  delete slimSpec.args;
+  delete slimSpec.stdinText;
+  meta.spec = slimSpec;
   writeMeta(meta);
   updateSlotWorker(meta, child.pid);
   child.on('error', (err) => {
@@ -347,6 +351,23 @@ export function startJob(spec) {
   const id = `${kind}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
   const dir = jobDir(id);
   fs.mkdirSync(dir, { recursive: true });
+  let effArgs = args;
+  let effStdin = stdinText;
+  let promptFile = null;
+  let metaPrompt = prompt;
+  if (prompt.length > 20000) {
+    promptFile = path.join(dir, 'prompt.md');
+    fs.writeFileSync(promptFile, prompt);
+    const ref = `Read the task brief at ${promptFile} and execute it exactly.`;
+    if (kind === 'zcode') {
+      effArgs = [...args];
+      const i = effArgs.indexOf('-p');
+      if (i >= 0) effArgs[i + 1] = ref;
+    } else {
+      effStdin = ref;
+    }
+    metaPrompt = prompt.slice(0, 2000);
+  }
   const jobEnv = { ...env };
   let storageDir = null;
   if (kind === 'zcode') {
@@ -357,11 +378,12 @@ export function startJob(spec) {
     jobEnv.ZCODE_STORAGE_DIR = storageDir;
   }
   const meta = {
-    id, kind, pid: null, supervisorPid: null, status: 'queued', cwd, mode, model, resume, prompt,
+    id, kind, pid: null, supervisorPid: null, status: 'queued', cwd, mode, model, resume,
+    prompt: metaPrompt, promptFile,
     dir, storageDir, startedAt: new Date().toISOString(),
     timeoutAt: Date.now() + timeoutMs,
     timeoutMs, sessionId: null, exitCode: null, exitedAt: null, slot: null,
-    spec: { cmd, args, env: jobEnv, shell, stdinText },
+    spec: { cmd, args: effArgs, env: jobEnv, shell, stdinText: effStdin },
   };
   writeMeta(meta);
   if (kind === 'zcode') {
