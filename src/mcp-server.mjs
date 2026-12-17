@@ -22,7 +22,7 @@ const server = new McpServer(
 const delegateFields = {
   prompt: z.string().optional().describe('Self-contained task brief: goal, scope paths, constraints, done-when. Reference files by path, do not inline contents.'),
   prompt_file: z.string().optional().describe('Path to a brief file; used instead of prompt.'),
-  cwd: z.string().optional().describe('Workspace directory for the worker (shared repo).'),
+  cwd: z.string().optional().describe('Workspace directory for the worker (shared repo). Default: the MCP server process cwd (the client project). Pass cwd explicitly for edit/yolo tasks.'),
   timeout_ms: z.number().int().min(1000).max(86400000).optional().describe('Supervisor deadline; default 600000 (10 min).'),
   resume: z.string().optional().describe('session_id from a previous result; continues that session with only the new delta.'),
 };

@@ -1,7 +1,6 @@
 {
   "permissions": {
     "allow": [
-      "Read(//C:/Users/albino/**)",
       "WebSearch",
       "WebFetch(zcode.z.ai)",
       "WebFetch(github.com)"
@@ -10,10 +9,7 @@
   "mcpServers": {
     "zcode-adapter": {
       "command": "node",
-      "args": ["Z:\\Work\\VibeCoding\\ZCodeAdapter\\src\\mcp-server.mjs"],
-      "env": {
-        "ZCODE_ADAPTER_WORKSPACE": "Z:\\Work\\VibeCoding\\ZCodeAdapter"
-      }
+      "args": ["Z:\\Work\\VibeCoding\\ZCodeAdapter\\src\\mcp-server.mjs"]
     }
   },
   "$version": 4

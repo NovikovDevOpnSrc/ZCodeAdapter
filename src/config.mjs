@@ -55,7 +55,7 @@ export const config = {
   defaultApprovalMode: process.env.QWEN_ADAPTER_APPROVAL_MODE || 'auto',
   defaultTimeoutMs: Number(process.env.ZCODE_ADAPTER_TIMEOUT_MS || 10 * 60 * 1000),
   summaryChars: Number(process.env.ZCODE_ADAPTER_SUMMARY_CHARS || 2000),
-  defaultWorkspace: process.env.ZCODE_ADAPTER_WORKSPACE || adapterRoot,
+  defaultWorkspace: process.env.ZCODE_ADAPTER_WORKSPACE || process.cwd(),
 };
 
 export function jobsDir() {
