@@ -23,7 +23,7 @@ async function waitTerminal(id, maxMs = 30000) {
   const deadline = Date.now() + maxMs;
   for (;;) {
     const r = pollJob(id);
-    if (['done', 'failed', 'timeout', 'cancelled'].includes(r.status)) return r;
+    if (['done', 'failed', 'timeout', 'cancelled', 'blocked'].includes(r.status)) return r;
     if (Date.now() > deadline) return r;
     await sleep(300);
   }
@@ -39,6 +39,20 @@ check('success session_id', ok.session_id === 'sess_fake', ok.session_id);
 const err = await delegateZcode({ prompt: 'FAKE_ERR', mode: 'plan', timeout_ms: 15000 });
 check('terminal error → failed', err.status === 'failed', err.status);
 check('terminal error message', /boom/.test(err.error || ''), err.error);
+
+// 2b. permission deny → blocked + denials + hint; empty response → empty summary
+const deny = await delegateZcode({ prompt: 'FAKE_DENY', mode: 'build', timeout_ms: 15000 });
+check('deny → blocked', deny.status === 'blocked', deny.status);
+check('denials recorded', deny.permission_denials?.[0]?.tool === 'Write', JSON.stringify(deny.permission_denials));
+check('blocked hint', /yolo/.test(deny.error || ''), deny.error);
+check('empty response → empty summary', deny.summary === '', deny.summary);
+check('projection_status recorded', deny.projection_status === 'idle', deny.projection_status);
+
+// 2c. projection error → failed; waiting → blocked
+const pe = await delegateZcode({ prompt: 'FAKE_PROJ_ERROR', mode: 'plan', timeout_ms: 15000 });
+check('projection error → failed', pe.status === 'failed', pe.status);
+const pw = await delegateZcode({ prompt: 'FAKE_WAIT', mode: 'plan', timeout_ms: 15000 });
+check('projection waiting → blocked', pw.status === 'blocked', pw.status);
 
 // 3. exit 1 without result → failed + stderr_tail
 const ex = await delegateZcode({ prompt: 'FAKE_EXIT1', mode: 'plan', timeout_ms: 15000 });
@@ -107,6 +121,9 @@ check('qwen array parse', pq.terminal?.result === 'hi' && pq.sessionId === 's1' 
 fs.writeFileSync(tmp, '{"type":"result","subtype":"error_max_turns","is_error":true,"result":"too many"}\n');
 pq = parseQwenStdout(tmp);
 check('qwen ndjson error parse', pq.terminalError === 'too many', pq.terminalError);
+fs.writeFileSync(tmp, JSON.stringify({ type: 'result', subtype: 'success', result: 'partial', permission_denials: [{ tool_name: 'Bash', tool_input: { command: 'rm -rf /' } }] }));
+pq = parseQwenStdout(tmp);
+check('qwen permission_denials parse', pq.denials.length === 1 && pq.denials[0].tool === 'Bash', JSON.stringify(pq.denials));
 
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');

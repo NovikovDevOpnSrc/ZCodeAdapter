@@ -42,8 +42,13 @@ function findTokens(obj) {
   return null;
 }
 
+export const BLOCKED_HINT = 'headless worker cannot obtain permission approvals; rerun with mode=yolo within the task scope, or pre-approve permission rules';
+
 export function terminalErrorOf(terminal) {
   if (!terminal || typeof terminal !== 'object') return null;
+  if (terminal.projection?.status === 'error') {
+    return pickText(terminal) || 'projection.status is error';
+  }
   const subtype = terminal.subtype || terminal.resultType || '';
   const isError = terminal.is_error === true || terminal.isError === true || /^error/i.test(subtype);
   if (!isError && !terminal.error) return null;
@@ -53,9 +58,19 @@ export function terminalErrorOf(terminal) {
   return String(text);
 }
 
+function denialEntry(tool, input) {
+  let s = '';
+  try { s = typeof input === 'string' ? input : JSON.stringify(input ?? {}); } catch { s = String(input); }
+  return { tool: String(tool || 'unknown'), input: s.length > 120 ? s.slice(0, 120) + '…' : s };
+}
+
 export function parseZcodeEvents(eventsPath) {
-  const out = { sessionId: null, terminal: null, terminalError: null, tokens: null, eventCount: 0 };
+  const out = {
+    sessionId: null, terminal: null, terminalError: null, tokens: null, eventCount: 0,
+    denials: [], projectionStatus: null,
+  };
   if (!fs.existsSync(eventsPath)) return out;
+  const requested = new Map();
   const lines = fs.readFileSync(eventsPath, 'utf8').split('\n');
   for (const line of lines) {
     const t = line.trim();
@@ -65,9 +80,18 @@ export function parseZcodeEvents(eventsPath) {
     out.eventCount++;
     out.sessionId ||= findSessionId(ev);
     out.tokens ??= findTokens(ev);
-    if (ev && ev.type === 'result') {
+    const p = ev?.payload;
+    if (ev?.type === 'permission.requested' && p) {
+      requested.set(p.requestId, { tool: p.toolName, input: p.input });
+    } else if (ev?.type === 'permission.resolved' && p) {
+      if (p.decision === 'deny' && out.denials.length < 10) {
+        const req = requested.get(p.requestId) || {};
+        out.denials.push(denialEntry(req.tool || p.toolName, req.input));
+      }
+    } else if (ev?.type === 'result') {
       out.terminal = ev;
       out.terminalError = terminalErrorOf(ev);
+      out.projectionStatus = ev.projection?.status ?? null;
     }
   }
   return out;
@@ -81,7 +105,7 @@ function assistantText(ev) {
 }
 
 export function parseQwenStdout(stdoutPath) {
-  const out = { sessionId: null, terminal: null, terminalError: null, tokens: null };
+  const out = { sessionId: null, terminal: null, terminalError: null, tokens: null, denials: [], projectionStatus: null };
   if (!fs.existsSync(stdoutPath)) return out;
   const raw = fs.readFileSync(stdoutPath, 'utf8').trim();
   if (!raw) return out;
@@ -108,6 +132,12 @@ export function parseQwenStdout(stdoutPath) {
   }
   if (!out.terminal && events.length === 1) out.terminal = events[0];
   out.terminalError = terminalErrorOf(out.terminal);
+  const pd = out.terminal?.permission_denials;
+  if (Array.isArray(pd)) {
+    for (const d of pd.slice(0, 10)) {
+      out.denials.push(denialEntry(d?.tool_name || d?.tool, d?.tool_input ?? d?.input));
+    }
+  }
   return out;
 }
 
@@ -154,7 +184,7 @@ export function tailFile(file, chars = 500) {
 
 export function buildResult({ job, parsed, status, error }) {
   const terminal = parsed?.terminal;
-  const summary = pickText(terminal) ?? (terminal ? JSON.stringify(terminal) : '');
+  const summary = pickText(terminal) ?? '';
   const result = {
     status,
     job_id: job.id,
@@ -166,7 +196,10 @@ export function buildResult({ job, parsed, status, error }) {
     events_log: path.join(job.dir, job.kind === 'zcode' ? 'events.jsonl' : 'stdout.log'),
     stderr_log: path.join(job.dir, 'stderr.log'),
   };
-  if (error) result.error = truncate(String(error), 500);
+  if (parsed?.projectionStatus) result.projection_status = parsed.projectionStatus;
+  if (parsed?.denials?.length) result.permission_denials = parsed.denials;
+  if (status === 'blocked') result.error = truncate(error || BLOCKED_HINT, 500);
+  else if (error) result.error = truncate(String(error), 500);
   if (status !== 'done') {
     const tail = tailFile(result.stderr_log);
     if (tail.trim()) result.stderr_tail = tail.trim();

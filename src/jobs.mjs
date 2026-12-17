@@ -3,10 +3,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { config, jobsDir } from './config.mjs';
-import { parseZcodeEvents, parseQwenStdout, buildResult } from './extract.mjs';
+import { parseZcodeEvents, parseQwenStdout, buildResult, BLOCKED_HINT } from './extract.mjs';
 import { writeJobProviderConfig } from './init.mjs';
 
-const TERMINAL = new Set(['done', 'failed', 'timeout', 'cancelled']);
+const TERMINAL = new Set(['done', 'failed', 'timeout', 'cancelled', 'blocked']);
 const MAX_EVENT_BYTES = 10 * 1024 * 1024;
 const KEEP_TAIL_BYTES = 1024 * 1024;
 
@@ -281,8 +281,15 @@ export function pollJob(id, { tail = 0 } = {}) {
     writeMeta(job);
   }
   if (parsed.terminal) {
-    const status = parsed.terminalError ? 'failed' : 'done';
-    return withTail(finalize(job, status, parsed.terminalError), job, tail);
+    let status = 'done';
+    let error = parsed.terminalError;
+    if (parsed.terminalError) {
+      status = 'failed';
+    } else if (parsed.denials?.length || ['waiting', 'paused', 'running'].includes(parsed.projectionStatus)) {
+      status = 'blocked';
+      error = BLOCKED_HINT;
+    }
+    return withTail(finalize(job, status, error), job, tail);
   }
   if (job.spawnError) {
     return withTail(finalize(job, 'failed', job.spawnError), job, tail);

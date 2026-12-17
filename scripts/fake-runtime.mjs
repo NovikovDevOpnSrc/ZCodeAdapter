@@ -16,6 +16,20 @@ if (prompt.includes('FAKE_ERR')) {
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, response: 'boom' });
   process.exit(0);
 }
+if (prompt.includes('FAKE_DENY')) {
+  out({ type: 'permission.requested', payload: { requestId: 'r1', toolCallId: 't1', toolName: 'Write', riskLevel: 'high', input: { file_path: 'x.txt' } } });
+  out({ type: 'permission.resolved', payload: { requestId: 'r1', toolCallId: 't1', decision: 'deny', reason: 'headless' } });
+  out({ type: 'result', sessionId: 'sess_fake', response: '', projection: { status: 'idle' } });
+  process.exit(0);
+}
+if (prompt.includes('FAKE_PROJ_ERROR')) {
+  out({ type: 'result', sessionId: 'sess_fake', response: '', projection: { status: 'error' } });
+  process.exit(0);
+}
+if (prompt.includes('FAKE_WAIT')) {
+  out({ type: 'result', sessionId: 'sess_fake', response: '', projection: { status: 'waiting' } });
+  process.exit(0);
+}
 if (prompt.includes('FAKE_EXIT1')) {
   process.stderr.write('fake failure details\n');
   process.exit(1);

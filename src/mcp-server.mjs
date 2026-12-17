@@ -51,7 +51,7 @@ server.registerTool('zcode_run', {
   description: 'Delegate a subtask to ZCode (GLM) and wait for the compact result. Use for short tasks; for long/parallel work use zcode_start + job_poll. ZCode tasks share a worker slot (queue): status may start as queued.',
   inputSchema: {
     ...delegateFields,
-    mode: z.enum(ZCODE_MODES).optional().describe('Permission mode: plan (read-only research), edit, build, yolo (default), guarded.'),
+    mode: z.enum(ZCODE_MODES).optional().describe('Permission mode. Headless reality: plan (read-only) and yolo (full, default) work; edit allows file edits but denies shell; build/guarded deny permission-gated tools → status blocked.'),
     model: modelField,
     attach: z.array(z.string()).optional().describe('Local file paths to attach to the prompt.'),
   },
@@ -86,7 +86,7 @@ server.registerTool('qwen_start', {
 }, wrap(startQwen));
 
 server.registerTool('job_poll', {
-  description: 'Poll an async job. Returns status queued|running|done|failed|timeout|cancelled; on completion the compact result (summary, session_id, changed_files, diffstat, log paths; stderr_tail on failure). Polling also schedules queued jobs when a worker slot frees up.',
+  description: 'Poll an async job. Returns status queued|running|done|failed|timeout|cancelled|blocked; on completion the compact result (summary, session_id, changed_files, diffstat, log paths; stderr_tail on failure; permission_denials/projection_status when blocked). blocked = worker was denied permissions or stalled; rerun with mode=yolo within scope. Polling also schedules queued jobs when a worker slot frees up.',
   inputSchema: {
     job_id: z.string(),
     events_tail: z.number().int().min(0).max(50).optional().describe('Include last N raw event lines (costs tokens; default 0).'),

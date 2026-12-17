@@ -75,7 +75,7 @@ function parseArgs(argv) {
 }
 
 function exitCodeFor(status) {
-  return { done: 0, failed: 1, timeout: 2, cancelled: 3 }[status] ?? 1;
+  return { done: 0, failed: 1, timeout: 2, cancelled: 3, blocked: 4 }[status] ?? 1;
 }
 
 const { command, args, opts } = parseArgs(process.argv.slice(2));

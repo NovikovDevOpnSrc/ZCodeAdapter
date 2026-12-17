@@ -25,7 +25,10 @@ zcode-adapter (MCP-сервер + CLI, реестр задач на диске, 
 (summary ≤2000 символов, session_id, changed_files, diffstat); полные NDJSON-логи
 остаются на диске (кап 10 МБ с ротацией); follow-up через `resume`; бюджеты
 `timeout_ms`/`max_tool_calls`; модель на задачу (`model`: Flash для дешёвой
-разведки, 5.4 для сложного). Ошибка терминальной записи → `failed` + `stderr_tail`.
+разведки, 5.4 для сложного). Ошибка терминальной записи → `failed` + `stderr_tail`;
+отказ в правах → `blocked` + `permission_denials` (exit code CLI 4).
+Headless-режимы ZCode: `plan` и `yolo` рабочие; `edit` — только правки файлов;
+`build`/`guarded` — всё, что требует права, отклоняется.
 ZCode-задачи делят слот воркера (`ZCODE_ADAPTER_MAX_CONCURRENT`, default 1):
 лишние старты получают статус `queued`, `job_poll` продвигает очередь.
 

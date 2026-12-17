@@ -55,11 +55,25 @@ Follow-up: `resume=<session_id>` + только дельта. Не повтор�
 | `job_prune` | очистка завершённых задач старше cutoff (логи тоже) |
 | `doctor` | диагностика моста (рантайм/логин/модель/MCP/gitignore) |
 
-Статусы: `queued` (ожидает слот воркера) → `running` → `done|failed|timeout|cancelled`.
-ZCode-задачи делят слот (`ZCODE_ADAPTER_MAX_CONCURRENT`, по умолчанию 1) —
-параллельные `zcode_start` встают в очередь, `job_poll` продвигает очередь.
-Ошибка в терминальной записи (`is_error`/`subtype:error_*`) → `failed`, не `done`.
+Статусы: `queued` (ожидает слот воркера) → `running` →
+`done|failed|timeout|cancelled|blocked`.
+ZCode-задачи делят слот (`ZCODE_ADAPTER_MAX_CONCURRENT`) — параллельные
+`zcode_start` встают в очередь, очередь продвигает супервизор и `job_poll`.
+Ошибка в терминальной записи (`is_error`/`subtype:error_*`/`projection.status:"error"`)
+→ `failed`, не `done`. Отказы в правах (`permission.resolved decision:"deny`,
+у Qwen — `permission_denials`) или `projection.status:"waiting|paused|running"`
+→ `blocked`: в result есть `permission_denials` (≤10: tool + input ≤120 символов),
+`projection_status` и подсказка перезапустить в `mode=yolo` в рамках scope.
 При `failed/timeout` в result добавляется `stderr_tail` (хвост диагностики).
+Exit codes CLI: 0 done, 1 failed, 2 timeout, 3 cancelled, 4 blocked.
+
+### Режимы прав ZCode в headless (проверено)
+| mode | что реально доступно |
+|---|---|
+|`plan`|чтение/исследование, без правок|
+|`yolo`|всё (правки + shell) — основной режим воркера|
+|`edit`|только правки файлов; Bash отклоняется → `blocked`|
+|`build`/`guarded`|всё, что требует права, отклоняется → `blocked`|
 
 ### Модель на задачу (экономия квоты)
 `zcode_run/zcode_start {model:"providerId/modelId[$level]"}` — per-job provider-конфиг:
