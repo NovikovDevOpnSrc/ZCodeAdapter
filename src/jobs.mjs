@@ -210,6 +210,7 @@ export function finalize(job, status, error, extra = {}) {
   fresh.sessionId = parsed.sessionId || fresh.sessionId || null;
   fresh.result = { ...buildResult({ job: fresh, parsed, status, error }), ...extra };
   writeMeta(fresh);
+  seedStorageTemplate(fresh);
   Object.assign(job, fresh);
   promoteNextQueued(fresh.kind);
   return fresh.result;
@@ -331,6 +332,39 @@ export function promoteNextQueued(kind) {
   return null;
 }
 
+function hardlinkTree(src, dst) {
+  fs.mkdirSync(dst, { recursive: true });
+  for (const e of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, e.name);
+    const d = path.join(dst, e.name);
+    if (e.isDirectory()) hardlinkTree(s, d);
+    else {
+      try { fs.linkSync(s, d); } catch { fs.copyFileSync(s, d); }
+    }
+  }
+}
+
+function storageTemplateDir() {
+  return path.join(config.stateDir, 'storage-template');
+}
+
+function prepareStorageFromTemplate(storageDir) {
+  const tpl = path.join(storageTemplateDir(), 'cli', 'plugins');
+  if (!fs.existsSync(path.join(tpl, 'cache'))) return;
+  hardlinkTree(tpl, path.join(storageDir, 'cli', 'plugins'));
+}
+
+function seedStorageTemplate(job) {
+  if (job.kind !== 'zcode' || !job.storageDir) return;
+  const tpl = storageTemplateDir();
+  if (fs.existsSync(path.join(tpl, 'cli', 'plugins', 'cache'))) return;
+  const src = path.join(job.storageDir, 'cli', 'plugins');
+  if (!fs.existsSync(path.join(src, 'cache'))) return;
+  try {
+    hardlinkTree(src, path.join(tpl, 'cli', 'plugins'));
+  } catch { /* template seeding is best-effort */ }
+}
+
 function findStorageBySession(sessionId) {
   if (!sessionId) return null;
   const dir = jobsDir();
@@ -375,6 +409,7 @@ export function startJob(spec) {
       jobEnv.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = writeJobProviderConfig(dir, model);
     }
     storageDir = (resume && findStorageBySession(resume)) || path.join(dir, 'storage');
+    if (!resume) prepareStorageFromTemplate(storageDir);
     jobEnv.ZCODE_STORAGE_DIR = storageDir;
   }
   const meta = {

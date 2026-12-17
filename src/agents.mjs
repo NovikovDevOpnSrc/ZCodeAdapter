@@ -51,6 +51,8 @@ export function zcodeSpec(opts) {
   ];
   if (opts.resume) args.push('--resume', opts.resume);
   for (const a of opts.attach || []) args.push('--attach', a);
+  const ts = opts.toolsearch || process.env.ZCODE_ADAPTER_TOOLSEARCH_MODE || 'native';
+  if (ts && ts !== 'off') args.push('--toolsearch-mode', ts);
   if (opts.model) parseModelSelection(opts.model);
   return {
     kind: 'zcode', cmd: config.nodeBin, args, cwd, env: zcodeProviderEnv(),
