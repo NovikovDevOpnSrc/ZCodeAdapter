@@ -209,8 +209,8 @@ export function finalize(job, status, error, extra = {}) {
   fresh.endedAt = new Date().toISOString();
   fresh.sessionId = parsed.sessionId || fresh.sessionId || null;
   fresh.result = { ...buildResult({ job: fresh, parsed, status, error }), ...extra };
-  writeMeta(fresh);
   seedStorageTemplate(fresh);
+  writeMeta(fresh);
   Object.assign(job, fresh);
   promoteNextQueued(fresh.kind);
   return fresh.result;
@@ -297,7 +297,19 @@ function trySpawnLocked(meta, { detach }) {
   try {
     fs.mkdirSync(spawnLock);
   } catch {
-    return false;
+    try {
+      const st = fs.statSync(spawnLock);
+      const m = readMeta(meta.id);
+      const supDead = !m.supervisorPid || !isAlive(m.supervisorPid);
+      if (m.status === 'queued' && !m.pid && supDead && Date.now() - st.mtimeMs > 10000) {
+        fs.rmSync(spawnLock, { recursive: true, force: true });
+        fs.mkdirSync(spawnLock);
+      } else {
+        return false;
+      }
+    } catch {
+      return false;
+    }
   }
   const fresh = readMeta(meta.id);
   if (fresh.status !== 'queued') return false;

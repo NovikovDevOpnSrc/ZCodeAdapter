@@ -88,7 +88,7 @@ const hm = JSON.parse(fs.readFileSync(path.join(jobsDir(), h.job_id, 'meta.json'
 let workerDead = false;
 try { process.kill(hm.pid, 0); } catch { workerDead = true; }
 check('hang worker killed', workerDead);
-const rq = await waitTerminal(q.job_id, 15000);
+const rq = await waitTerminal(q.job_id, 30000);
 check('queued auto-promoted after finish', rq.status === 'done', rq.status);
 
 // 6. concurrency semaphore (max=1): second job queues, then runs after first finishes
