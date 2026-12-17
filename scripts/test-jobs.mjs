@@ -12,7 +12,7 @@ process.env.ZCODE_ADAPTER_MAX_CONCURRENT = '1';
 
 const { delegateZcode, startZcode, pollJob, cancelJob, pruneJobs } = await import('../src/agents.mjs');
 const { jobsDir } = await import('../src/config.mjs');
-const { parseQwenStdout } = await import('../src/extract.mjs');
+const { parseQwenStdout, snapshotGit, gitDelta } = await import('../src/extract.mjs');
 const { parseModelSelection } = await import('../src/init.mjs');
 
 let failures = 0;
@@ -222,6 +222,51 @@ check('prompt.md written', fs.existsSync(path.join(ldir, 'prompt.md')));
 const lmeta = JSON.parse(fs.readFileSync(path.join(ldir, 'meta.json'), 'utf8'));
 check('meta prompt truncated', lmeta.prompt.length <= 2000, String(lmeta.prompt.length));
 check('meta spec stripped', !lmeta.spec.args && lmeta.spec.stdinText == null);
+
+// 9e. long queue wait (>10s) + 100ms polls must not trigger neverStarted
+const blocker = startZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 12000 });
+const late = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 30000 });
+check('late job queued', late.status === 'queued', late.status);
+await sleep(11000);
+let lateResult = null;
+const lateDeadline = Date.now() + 20000;
+while (Date.now() < lateDeadline) {
+  lateResult = pollJob(late.job_id);
+  if (['done', 'failed', 'timeout', 'cancelled', 'blocked'].includes(lateResult.status)) break;
+  await sleep(100);
+}
+check('long-queued job done with 100ms polls', lateResult?.status === 'done', `${lateResult?.status} ${lateResult?.error || ''}`);
+check('blocker timed out', pollJob(blocker.job_id).status === 'timeout');
+
+// 9f. credentials ACL check by SID (locale-independent)
+if (process.platform === 'win32') {
+  const { credentialsAclStatus } = await import('../src/doctor.mjs');
+  const aclFile = path.join(process.env.ZCODE_ADAPTER_STATE, 'acl-test.txt');
+  fs.writeFileSync(aclFile, 'x');
+  execFileSync('icacls', [aclFile, '/grant', '*S-1-1-0:F'], { windowsHide: true, stdio: 'ignore' });
+  const broad = credentialsAclStatus(aclFile);
+  check('broad ACL detected by SID', broad.status === 'warn', `${broad.status} ${broad.detail}`);
+  execFileSync('icacls', [aclFile, '/inheritance:r', '/grant:r', `${os.userInfo().username}:F`, '/remove', '*S-1-1-0'], { windowsHide: true, stdio: 'ignore' });
+  const restricted = credentialsAclStatus(aclFile);
+  check('restricted ACL ok', restricted.status === 'ok', `${restricted.status} ${restricted.detail}`);
+}
+
+// 9g. batch hashing: 300 untracked files, snapshot and delta each < 1s
+const bigRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-big-'));
+execFileSync('git', ['init', '-q', bigRepo], { windowsHide: true });
+for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(bigRepo, `f${i}.txt`), `content ${i}\n`);
+const snapFile = path.join(process.env.ZCODE_ADAPTER_STATE, 'big-snapshot.json');
+let ts = Date.now();
+snapshotGit(bigRepo, snapFile);
+const snapMs = Date.now() - ts;
+for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(bigRepo, `f${i}.txt`), `changed ${i}\n`);
+ts = Date.now();
+const bigDelta = gitDelta(bigRepo, snapFile);
+const deltaMs = Date.now() - ts;
+check('snapshot 300 files < 1s', snapMs < 1000, `${snapMs}ms`);
+check('delta 300 files < 1s', deltaMs < 1000, `${deltaMs}ms`);
+check('delta capped at 50 with truncated flag', bigDelta?.changed_files_truncated === true && bigDelta?.changed_files.length === 50, String(bigDelta?.changed_files?.length));
+fs.rmSync(bigRepo, { recursive: true, force: true });
 
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');

@@ -161,8 +161,24 @@ function parsePorcelainZ(raw) {
   return entries;
 }
 
-function hashOf(cwd, p) {
-  try { return git(cwd, ['hash-object', '--', p]).trim(); } catch { return null; }
+const MAX_HASH_FILES = 500;
+
+function hashMany(cwd, paths) {
+  const out = {};
+  const usable = paths.filter((p) => !p.includes('\n'));
+  for (const p of paths) if (p.includes('\n')) out[p] = null;
+  if (!usable.length) return out;
+  try {
+    const res = execFileSync('git', ['hash-object', '--stdin-paths'], {
+      cwd, input: usable.join('\n') + '\n', encoding: 'utf8', timeout: 30000,
+      windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    const hashes = res.split('\n').map((s) => s.trim()).filter(Boolean);
+    usable.forEach((p, i) => { out[p] = hashes[i] ?? null; });
+  } catch {
+    for (const p of usable) out[p] = null;
+  }
+  return out;
 }
 
 export function snapshotGit(cwd, file) {
@@ -171,9 +187,10 @@ export function snapshotGit(cwd, file) {
     let head = null;
     try { head = git(cwd, ['rev-parse', 'HEAD']).trim(); } catch { /* fresh repo */ }
     const status = parsePorcelainZ(git(cwd, ['status', '--porcelain', '-z', '--untracked-files=all']));
-    const hashes = {};
-    for (const e of status) hashes[e.path] = hashOf(cwd, e.path);
-    fs.writeFileSync(file, JSON.stringify({ head, status, hashes }));
+    const existing = status.map((e) => e.path).filter((p) => fs.existsSync(path.join(cwd, p)));
+    const hashes = hashMany(cwd, existing.slice(0, MAX_HASH_FILES));
+    for (const e of status) if (!(e.path in hashes)) hashes[e.path] = null;
+    fs.writeFileSync(file, JSON.stringify({ head, status, hashes, hashCap: MAX_HASH_FILES }));
     return true;
   } catch {
     return false;
@@ -190,12 +207,18 @@ export function gitDelta(cwd, snapshotFile) {
     const nowMap = new Map(now.map((e) => [e.path, e.xy]));
     const beforeMap = new Map(snap.status.map((e) => [e.path, e.xy]));
     const changed = new Set();
+    const candidates = [];
     for (const p of new Set([...beforeMap.keys(), ...nowMap.keys()])) {
       const xyB = beforeMap.get(p);
       const xyN = nowMap.get(p);
       if (xyB !== xyN) { changed.add(p); continue; }
       if (xyN === undefined) continue;
-      if (hashOf(cwd, p) !== (snap.hashes[p] ?? null)) changed.add(p);
+      if (!fs.existsSync(path.join(cwd, p))) continue;
+      candidates.push(p);
+    }
+    const nowHashes = hashMany(cwd, candidates.slice(0, MAX_HASH_FILES));
+    for (const p of candidates.slice(0, MAX_HASH_FILES)) {
+      if ((nowHashes[p] ?? null) !== (snap.hashes[p] ?? null)) changed.add(p);
     }
     if (snap.head && headNow && snap.head !== headNow) {
       for (const n of git(cwd, ['diff', '--name-only', '-z', snap.head, headNow]).split('\0')) {

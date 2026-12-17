@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { config, adapterCredentialsPath, adapterCredentialSecretPath, jobsDir } from './config.mjs';
@@ -32,6 +33,26 @@ function dirBytes(dir, uniqueOnly = false) {
     }
   }
   return total;
+}
+
+const BROAD_SIDS = /;;;(?:WD|AU|BU)\)|S-1-1-0|S-1-5-11|S-1-5-32-545/;
+
+export function credentialsAclStatus(file) {
+  const tmp = path.join(os.tmpdir(), `zca-acl-${process.pid}-${Date.now()}.sddl`);
+  try {
+    const save = spawnSync('icacls', [file, '/save', tmp], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+    if (save.status !== 0 || !fs.existsSync(tmp)) return { status: 'warn', detail: 'icacls /save failed' };
+    const buf = fs.readFileSync(tmp);
+    const sddl = buf.length > 1 && buf[1] === 0 ? buf.toString('utf16le') : buf.toString('utf8');
+    if (BROAD_SIDS.test(sddl)) {
+      return { status: 'warn', detail: 'credentials readable by broad groups (Everyone/Authenticated Users/Users) — ACL hardening applies on next zcode run' };
+    }
+    return { status: 'ok', detail: 'credentials ACL restricted (SDDL checked by SID)' };
+  } catch (e) {
+    return { status: 'warn', detail: `ACL check failed: ${e.message}` };
+  } finally {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+  }
 }
 
 export function runDoctor() {
@@ -102,12 +123,8 @@ export function runDoctor() {
   }
 
   if (process.platform === 'win32' && fs.existsSync(adapterCredentialsPath)) {
-    const acl = spawnSync('icacls', [adapterCredentialsPath], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
-    const out = acl.stdout || '';
-    const broad = /\*S-1-1-0|\*S-1-5-11|\*S-1-5-32-545|Everyone|Authenticated Users|BUILTIN\\Users/i.test(out);
-    if (acl.status === 0 && broad) add('credentials_acl', 'warn', 'credentials.json readable by broad groups — state dir ACL hardening applies on next zcode run');
-    else if (acl.status === 0) add('credentials_acl', 'ok', 'credentials.json ACL restricted');
-    else add('credentials_acl', 'warn', 'icacls failed');
+    const acl = credentialsAclStatus(adapterCredentialsPath);
+    add('credentials_acl', acl.status, acl.detail);
   }
 
   const ml = run(qwenCmd(), qwenArgs(['mcp', 'list']), { shell: !config.qwen.nodeArgs && config.qwen.shell, timeout: 40000 });

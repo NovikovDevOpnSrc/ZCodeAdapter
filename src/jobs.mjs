@@ -280,6 +280,7 @@ export function spawnChild(meta, { detach }) {
   fs.closeSync(logFd);
   sup.unref();
   meta.supervisorPid = sup.pid;
+  meta.supervisorStartedAt = new Date().toISOString();
   meta.status = 'running';
   writeMeta(meta);
   return sup;
@@ -457,7 +458,8 @@ export function pollJob(id, { tail = 0 } = {}) {
   }
   if (job.supervisorPid && isAlive(job.supervisorPid)) {
     const stuck = Date.now() > job.timeoutAt + 2000;
-    const neverStarted = !job.pid && Date.now() - Date.parse(job.startedAt) > 10000;
+    const supStart = Date.parse(job.supervisorStartedAt || job.startedAt);
+    const neverStarted = !job.pid && Date.now() - supStart > 10000;
     if (!stuck && !neverStarted) {
       return withTail({
         status: 'running',

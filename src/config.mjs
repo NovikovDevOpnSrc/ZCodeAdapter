@@ -89,6 +89,7 @@ function hardenStateDirAcl() {
       `${os.userInfo().username}:(OI)(CI)F`,
       '*S-1-5-18:(OI)(CI)F',
       '*S-1-5-32-544:(OI)(CI)F',
+      '/remove', '*S-1-1-0', '*S-1-5-11', '*S-1-5-32-545',
     ], { stdio: 'ignore', windowsHide: true, timeout: 15000 });
   } catch { /* ACL hardening is best-effort */ }
 }
