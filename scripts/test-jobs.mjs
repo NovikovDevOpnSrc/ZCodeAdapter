@@ -411,7 +411,10 @@ for (const j of raceJobs) {
   if (r.status === 'done') raceDone++;
 }
 check('all race jobs done', raceDone === 6, `${raceDone}/6`);
-await new Promise((res) => seeder.on('exit', res));
+await new Promise((res) => {
+  if (seeder.exitCode !== null || seeder.signalCode !== null) return res();
+  seeder.on('exit', res);
+});
 
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
