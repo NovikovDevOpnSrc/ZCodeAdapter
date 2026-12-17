@@ -377,6 +377,42 @@ fs.utimesSync(process.env.ZCODE_RUNTIME_PATH, future, future);
 const childOut2 = execFileSync(process.execPath, ['--input-type=module', '-e', rvCode], { encoding: 'utf8', windowsHide: true }).trim();
 check('runtime mtime change invalidates cache', childOut2 !== 'cached-test' && childOut2.length > 0, childOut2.slice(0, 60));
 
+// 16. concurrent starts during template reseed never throw (fallback: no template)
+const seedCode = `
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+import { seedStorageTemplate } from ${JSON.stringify(jobsUrl)};
+const end = Date.now() + 5000; let i = 0;
+while (Date.now() < end) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-seed-'));
+  fs.mkdirSync(path.join(d, 'cli', 'plugins', 'cache'), { recursive: true });
+  fs.writeFileSync(path.join(d, 'cli', 'plugins', 'cache', 'p.txt'), 'p');
+  fs.mkdirSync(path.join(d, 'cli', 'plugins', 'marketplaces'), { recursive: true });
+  fs.writeFileSync(path.join(d, 'cli', 'plugins', 'marketplaces', 'm.json'), String(i++ % 2));
+  seedStorageTemplate({ kind: 'zcode', storageDir: d });
+  fs.rmSync(d, { recursive: true, force: true });
+}
+console.log('seeds done');
+`;
+const seeder = spawn(process.execPath, ['--input-type=module', '-e', seedCode], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+let startThrows = 0;
+const raceJobs = [];
+for (let i = 0; i < 6; i++) {
+  try {
+    raceJobs.push(startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 30000 }));
+  } catch {
+    startThrows++;
+  }
+  await sleep(150);
+}
+check('starts during reseed never throw', startThrows === 0 && raceJobs.length === 6, `throws=${startThrows}`);
+let raceDone = 0;
+for (const j of raceJobs) {
+  const r = await waitTerminal(j.job_id, 30000);
+  if (r.status === 'done') raceDone++;
+}
+check('all race jobs done', raceDone === 6, `${raceDone}/6`);
+await new Promise((res) => seeder.on('exit', res));
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

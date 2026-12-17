@@ -432,7 +432,7 @@ function templateMarker(storageDir) {
   return `${runtimeVersion()}:${pluginFingerprint(storageDir)}`;
 }
 
-function prepareStorageFromTemplate(storageDir) {
+export function prepareStorageFromTemplate(storageDir) {
   const tpl = storageTemplateDir();
   if (!fs.existsSync(path.join(tpl, 'cli', 'plugins', 'cache'))) return;
   try {
@@ -440,23 +440,43 @@ function prepareStorageFromTemplate(storageDir) {
   } catch {
     return;
   }
-  hardlinkTree(path.join(tpl, 'cli', 'plugins'), path.join(storageDir, 'cli', 'plugins'));
+  try {
+    hardlinkTree(path.join(tpl, 'cli', 'plugins'), path.join(storageDir, 'cli', 'plugins'));
+  } catch {
+    try {
+      fs.rmSync(path.join(storageDir, 'cli', 'plugins'), { recursive: true, force: true });
+    } catch { /* partial link cleanup is best-effort */ }
+  }
 }
 
-function seedStorageTemplate(job) {
+export function seedStorageTemplate(job) {
   if (job.kind !== 'zcode' || !job.storageDir) return;
   const tpl = storageTemplateDir();
   const src = path.join(job.storageDir, 'cli', 'plugins');
   if (!fs.existsSync(path.join(src, 'cache'))) return;
   const marker = templateMarker(job.storageDir);
   try {
-    if (fs.existsSync(path.join(tpl, 'cli', 'plugins', 'cache'))) {
-      const markerFile = path.join(tpl, 'runtime-version');
-      if (fs.existsSync(markerFile) && fs.readFileSync(markerFile, 'utf8').trim() === marker) return;
-      fs.rmSync(tpl, { recursive: true, force: true });
+    const markerFile = path.join(tpl, 'runtime-version');
+    if (fs.existsSync(path.join(tpl, 'cli', 'plugins', 'cache'))
+      && fs.existsSync(markerFile) && fs.readFileSync(markerFile, 'utf8').trim() === marker) return;
+    const staging = `${tpl}.new-${crypto.randomBytes(4).toString('hex')}`;
+    hardlinkTree(src, path.join(staging, 'cli', 'plugins'));
+    fs.writeFileSync(path.join(staging, 'runtime-version'), marker);
+    const stale = `${tpl}.old-${crypto.randomBytes(4).toString('hex')}`;
+    let renamedOld = false;
+    try {
+      fs.renameSync(tpl, stale);
+      renamedOld = true;
+    } catch { /* template may not exist yet */ }
+    try {
+      fs.renameSync(staging, tpl);
+    } catch (e) {
+      if (renamedOld) {
+        try { fs.renameSync(stale, tpl); } catch { /* restore best-effort */ }
+      }
+      throw e;
     }
-    hardlinkTree(src, path.join(tpl, 'cli', 'plugins'));
-    fs.writeFileSync(path.join(tpl, 'runtime-version'), marker);
+    if (renamedOld) fs.rmSync(stale, { recursive: true, force: true });
   } catch { /* template seeding is best-effort */ }
 }
 
