@@ -47,7 +47,7 @@ Follow-up: `resume=<session_id>` + только дельта. Не повтор�
 
 | Инструмент | Назначение |
 |---|---|
-| `zcode_run` / `qwen_run` | делегировать и ждать результат (короткие задачи) |
+| `zcode_run` / `qwen_run` | делегировать; ожидание ≤ `ZCODE_ADAPTER_RUN_WAIT_MS` (default 25 с), затем `running` + `job_id` для `job_poll`; отмена вызова клиентом отменяет задачу |
 | `zcode_start` / `qwen_start` | асинхронный старт → `job_id` (длинные/параллельные задачи) |
 | `job_poll` | статус/результат; `events_tail` только при необходимости |
 | `job_cancel` | отмена (отмена ≠ успех) |
@@ -57,8 +57,16 @@ Follow-up: `resume=<session_id>` + только дельта. Не повтор�
 
 Статусы: `queued` (ожидает слот воркера) → `running` →
 `done|failed|timeout|cancelled|blocked`.
-ZCode-задачи делят слот (`ZCODE_ADAPTER_MAX_CONCURRENT`) — параллельные
-`zcode_start` встают в очередь, очередь продвигает супервизор и `job_poll`.
+ZCode-задачи делят слоты (`ZCODE_ADAPTER_MAX_CONCURRENT`, default 2) —
+параллельные `zcode_start` встают в очередь, очередь продвигает супервизор
+и `job_poll`. Detached-задачи обслуживает супервизор: дедлайн и отмена
+работают без опросов; abort Qwen по бюджету (exit 55) → `timeout`.
+`cwd` по умолчанию — каталог процесса MCP-сервера (проект клиента);
+для edit/yolo передавайте `cwd` явно. Промпт >20K символов сохраняется
+в `<job>/prompt.md`, воркер получает короткую ссылку. Рекурсия запрещена:
+воркер (`ZCODE_ADAPTER_WORKER`) не может делегировать через адаптер.
+Воркеры ZCode по умолчанию используют `--toolsearch-mode native`
+(env `ZCODE_ADAPTER_TOOLSEARCH_MODE`: auto|native|local|off).
 Ошибка в терминальной записи (`is_error`/`subtype:error_*`/`projection.status:"error"`)
 → `failed`, не `done`. Отказы в правах (`permission.resolved decision:"deny`,
 у Qwen — `permission_denials`) или `projection.status:"waiting|paused|running"`
@@ -80,14 +88,18 @@ Exit codes CLI: 0 done, 1 failed, 2 timeout, 3 cancelled, 4 blocked.
 - `account:zai-individual-coding-plan/GLM-5.3-Flash` — разведка, простые правки (дёшево/быстро);
 - `account:zai-individual-coding-plan/GLM-5.4` — сложные задачи (дефолт адаптера).
 `$level` — reasoningLevel (`$low/$high/$max` или `$disabled/$enabled` — зависит от модели);
-без `$level` берётся самый дешёвый доступный уровень из builtin-спеки модели.
+без `$level` берётся самый дешёвый доступный уровень из builtin-спеки модели;
+неизвестный `$level` — явная ошибка со списком допустимых.
 Важно: уровень обязателен в selection — без него рантайм отклоняет configured-default
 и молча падает обратно на первую модель реестра с max reasoning.
 CLI: `--model providerId/modelId[$level]`. Без параметра — модель из `init`.
 Каждая ZCode-задача получает изолированное хранилище (`ZCODE_STORAGE_DIR` внутри
 каталога задачи) — иначе рантайм наследует персистентный выбор модели из общего
-storage. `resume` переиспользует хранилище исходной сессии. Внимание: `job_prune`
-удаляет и хранилища —resume таких сессий станет невозможен.
+storage. Кэш плагинов (~70 МБ) один раз раскладывается в `storage-template`
+и hardlink-ится в новые задачи (~0.1 МБ уникальных данных на задачу).
+`resume` переиспользует хранилище исходной сессии. Внимание: `job_prune` удаляет
+storage завершённых задач через 24 ч (TTL) — после этого `resume` невозможен;
+полная очистка задачи — по `--older-than`.
 
 CLI-эквивалент для агентов без MCP:
 `node Z:\Work\VibeCoding\ZCodeAdapter\bin\zcode-adapter.mjs run|start|qwen-run|qwen-start|poll|cancel|jobs`.

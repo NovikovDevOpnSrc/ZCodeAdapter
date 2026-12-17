@@ -1,5 +1,12 @@
 import fs from 'node:fs';
-const s = fs.readFileSync('C:/Program Files/ZCode/resources/glm/zcode.cjs', 'utf8');
+import { config } from '../src/config.mjs';
+
+const file = process.env.ZCODE_RUNTIME_PATH || config.runtimePath;
+if (!file) {
+  console.error('ZCode runtime not found; set ZCODE_RUNTIME_PATH');
+  process.exit(1);
+}
+const s = fs.readFileSync(file, 'utf8');
 const patterns = process.argv.slice(2);
 for (const pat of patterns) {
   const re = new RegExp(pat, 'g');

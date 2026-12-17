@@ -20,7 +20,10 @@ export function parseModelSelection(model) {
   return sel;
 }
 
+let cachedModelRules = null;
+
 function builtinModelRules() {
+  if (cachedModelRules) return cachedModelRules;
   const runtime = config.runtimePath;
   if (!runtime) return [];
   const candidates = [
@@ -30,7 +33,8 @@ function builtinModelRules() {
   for (const p of candidates) {
     if (!fs.existsSync(p)) continue;
     try {
-      return JSON.parse(fs.readFileSync(p, 'utf8')).config?.modelConfigRules?.modelRules || [];
+      cachedModelRules = JSON.parse(fs.readFileSync(p, 'utf8')).config?.modelConfigRules?.modelRules || [];
+      return cachedModelRules;
     } catch {
       return [];
     }
@@ -55,7 +59,10 @@ export function withReasoning(selection) {
   const base = { providerId: selection.providerId, modelId: selection.modelId };
   if (!values) return base;
   const requested = selection.options?.reasoningLevel;
-  const level = requested && values.includes(requested) ? requested : values[0];
+  if (requested && !values.includes(requested)) {
+    throw new Error(`unknown reasoningLevel '${requested}' for ${selection.modelId}; allowed: ${values.join('|')}`);
+  }
+  const level = requested || values[0];
   return { ...base, options: { reasoningLevel: level } };
 }
 

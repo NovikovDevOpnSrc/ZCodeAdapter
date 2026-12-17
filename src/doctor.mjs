@@ -19,13 +19,16 @@ function qwenCmd() {
   return config.qwen.nodeArgs ? config.nodeBin : config.qwen.bin;
 }
 
-function dirBytes(dir) {
+function dirBytes(dir, uniqueOnly = false) {
   let total = 0;
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) total += dirBytes(p);
+    if (e.isDirectory()) total += dirBytes(p, uniqueOnly);
     else {
-      try { total += fs.statSync(p).size; } catch { /* skip */ }
+      try {
+        const st = fs.statSync(p);
+        if (!uniqueOnly || st.nlink === 1) total += st.size;
+      } catch { /* skip */ }
     }
   }
   return total;
@@ -80,10 +83,10 @@ export function runDoctor() {
   try {
     const dir = jobsDir();
     const count = fs.readdirSync(dir).length;
-    const bytes = dirBytes(dir);
-    const mb = (bytes / 1024 / 1024).toFixed(1);
-    if (bytes > 100 * 1024 * 1024) add('jobs_state', 'warn', `${count} jobs, ${mb} MB — run: zcode-adapter prune --older-than 7d`);
-    else add('jobs_state', 'ok', `${count} jobs, ${mb} MB`);
+    const unique = dirBytes(dir, true);
+    const mb = (unique / 1024 / 1024).toFixed(1);
+    if (unique > 100 * 1024 * 1024) add('jobs_state', 'warn', `${count} jobs, ${mb} MB unique — run: zcode-adapter prune --older-than 7d`);
+    else add('jobs_state', 'ok', `${count} jobs, ${mb} MB unique (hardlinked cache excluded)`);
   } catch (e) {
     add('jobs_state', 'fail', e.message);
   }
@@ -93,9 +96,18 @@ export function runDoctor() {
     const targets = [adapterCredentialsPath, adapterCredentialSecretPath, adapterProviderConfigPath];
     const ignored = targets.every((t) => spawnSync('git', ['check-ignore', '-q', t], { cwd: repoRoot, windowsHide: true }).status === 0);
     if (ignored) add('gitignore', 'ok', 'credentials/secret/provider config are git-ignored');
-    else add('gitignore', 'fail', ' sensitive state files are NOT git-ignored — fix .gitignore before committing');
+    else add('gitignore', 'fail', 'sensitive state files are NOT git-ignored — fix .gitignore before committing');
   } else {
     add('gitignore', 'ok', 'no git repo here (state files not tracked)');
+  }
+
+  if (process.platform === 'win32' && fs.existsSync(adapterCredentialsPath)) {
+    const acl = spawnSync('icacls', [adapterCredentialsPath], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+    const out = acl.stdout || '';
+    const broad = /\*S-1-1-0|\*S-1-5-11|\*S-1-5-32-545|Everyone|Authenticated Users|BUILTIN\\Users/i.test(out);
+    if (acl.status === 0 && broad) add('credentials_acl', 'warn', 'credentials.json readable by broad groups — state dir ACL hardening applies on next zcode run');
+    else if (acl.status === 0) add('credentials_acl', 'ok', 'credentials.json ACL restricted');
+    else add('credentials_acl', 'warn', 'icacls failed');
   }
 
   const ml = run(qwenCmd(), qwenArgs(['mcp', 'list']), { shell: !config.qwen.nodeArgs && config.qwen.shell, timeout: 40000 });

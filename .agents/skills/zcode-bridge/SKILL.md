@@ -21,6 +21,8 @@ diffstat, artifacts), затем `qwen board done <id> --board <project-slug> --
 ## Делегировать подзадачу Qwen
 Если подключён MCP `zcode-adapter`: инструменты `qwen_run` / `qwen_start` + `job_poll`
 (prompt, cwd, approval_mode:"plan" для разведки / "auto" для правок, timeout_ms).
+`qwen_run` ждёт ≤25 с; при `status:"running"` + `job_id` продолжай `job_poll`.
+Статус `blocked` = отказ в правах: перезапусти в yolo/auto в рамках scope.
 Без MCP — терминал:
 ```
 node Z:\Work\VibeCoding\ZCodeAdapter\bin\zcode-adapter.mjs qwen-run --prompt "<бриф>" --cwd <repo> --approval-mode auto --timeout 600

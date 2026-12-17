@@ -22,27 +22,39 @@ zcode-adapter (MCP-сервер + CLI, реестр задач на диске, 
 ```
 
 Токен-оптимизация: в контекст возвращается только компактный result
-(summary ≤2000 символов, session_id, changed_files, diffstat); полные NDJSON-логи
-остаются на диске (кап 10 МБ с ротацией); follow-up через `resume`; бюджеты
-`timeout_ms`/`max_tool_calls`; модель на задачу (`model`: Flash для дешёвой
-разведки, 5.4 для сложного). Ошибка терминальной записи → `failed` + `stderr_tail`;
-отказ в правах → `blocked` + `permission_denials` (exit code CLI 4).
+(summary ≤2000 символов, session_id, changed_files-дельта, diffstat `+A -D`);
+полные NDJSON-логи остаются на диске (кап 10 МБ с ротацией); follow-up через
+`resume`; бюджеты `timeout_ms`/`max_tool_calls`; модель на задачу (`model`:
+Flash для дешёвой разведки, 5.4 для сложного); `--toolsearch-mode native`
+по умолчанию (−44% входных токенов); промпты >20K символов уходят файлом
+`prompt.md` с короткой ссылкой. Ошибка терминальной записи → `failed` +
+`stderr_tail`; отказ в правах → `blocked` + `permission_denials` (exit CLI 4);
+abort Qwen по бюджету (exit 55) → `timeout`.
 Headless-режимы ZCode: `plan` и `yolo` рабочие; `edit` — только правки файлов;
 `build`/`guarded` — всё, что требует права, отклоняется.
-ZCode-задачи делят слот воркера (`ZCODE_ADAPTER_MAX_CONCURRENT`, default 1):
-лишние старты получают статус `queued`, `job_poll` продвигает очередь.
+ZCode-задачи делят слоты (`ZCODE_ADAPTER_MAX_CONCURRENT`, default 2):
+лишние старты получают статус `queued`; очередь продвигает супервизор
+(detached-задачи имеют дедлайн даже без опросов) и `job_poll`.
+MCP `*_run` ждёт не дольше `ZCODE_ADAPTER_RUN_WAIT_MS` (default 25000 мс —
+меньше 30-с таймаута MCP-вызова ZCode), затем возвращает `running` + `job_id`;
+отмена вызова клиентом отменяет задачу. Рекурсия запрещена: воркер с
+`ZCODE_ADAPTER_WORKER` не может делегировать сам в себя.
+Кэш плагинов (~70 МБ) раскладывается один раз в `storage-template` и
+hardlink-ится в задачи (уникальных данных ~0.1 МБ/задачу); storage завершённых
+задач удаляется prune через 24 ч (после этого `resume` невозможен).
 
 ## Требования
 - Node.js ≥ 22.19 (проверено на 24.x), Windows/Linux/macOS.
-- ZCode Desktop (рантайм берётся из `C:\Program Files\ZCode\resources\glm\zcode.cjs`,
-  общие credentials с Desktop) — либо `ZCODE_RUNTIME_PATH` к другому `zcode.cjs`.
+- ZCode Desktop (рантайм берётся из `C:\Program Files\ZCode\resources\glm\zcode.cjs`)
+  — либо `ZCODE_RUNTIME_PATH` к другому `zcode.cjs`. Credentials адаптера
+  изолированы от Desktop (см. «Установка»).
 - Qwen Code в PATH (для обратного направления).
 
 ## Установка
 ```
 npm install
 node bin/zcode-adapter.mjs init     :: provider-конфиг адаптера + модель по умолчанию
-node bin/zcode-adapter.mjs login zai   :: одноразовый логин ZCode CLI (откроется URL для браузера)
+node bin/zcode-adapter.mjs login zai   :: одноразовый логин ZCode CLI (печатает URL; --browser открывает сам)
 ```
 
 Логин ZCode CLI обязателен: Desktop и CLI используют разные схемы ключей в
@@ -101,7 +113,9 @@ node bin/zcode-adapter.mjs mcp
 | `QWEN_ADAPTER_APPROVAL_MODE` | `auto` |
 | `ZCODE_ADAPTER_TIMEOUT_MS` | `600000` |
 | `ZCODE_ADAPTER_SUMMARY_CHARS` | `2000` |
-| `ZCODE_ADAPTER_MAX_CONCURRENT` | `1` (параллельных ZCode-задач; остальные queued) |
+| `ZCODE_ADAPTER_MAX_CONCURRENT` | `2` (параллельных ZCode-задач; остальные queued). Storage/provider-конфиг у задач свои, лимит защищает от конкуренции за квоту тарифа и общие ресурсы рантайма — поднимайте осознанно |
+| `ZCODE_ADAPTER_RUN_WAIT_MS` | `25000` (ожидание MCP `*_run` до возврата running+job_id) |
+| `ZCODE_ADAPTER_TOOLSEARCH_MODE` | `native` (auto|native|local|off для воркеров ZCode) |
 
 ## Проверка
 ```

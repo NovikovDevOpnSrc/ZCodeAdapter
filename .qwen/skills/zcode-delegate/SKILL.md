@@ -11,7 +11,9 @@ description: Delegate subtasks to ZCode (GLM) or coordinate joint work via the s
 1. Сформулируй компактный бриф: цель, scope (пути), ограничения, done_when, бюджет.
    Ссылайся на файлы путями — не вставляй содержимое.
 2. Короткая задача → `zcode_run` {prompt, cwd, mode, timeout_ms}.
-   Длинная/параллельная → `zcode_start` → `job_poll` (не блокируй оркестрацию).
+   Если вернулся `status:"running"` + `job_id` (бюджет ожидания 25 с исчерпан) —
+   продолжай `job_poll`. Длинная/параллельная → `zcode_start` → `job_poll`.
+   Для edit/yolo передавай `cwd` явно (дефолт — каталог проекта клиента).
 3. Режимы: исследования — `mode:"plan"`; правки — `edit`/`yolo` в границах scope.
    Модель на задачу: `model:"account:zai-individual-coding-plan/GLM-5.3-Flash$low"`
    для дешёвой разведки/простых правок; `…/GLM-5.4$high` — для сложного.

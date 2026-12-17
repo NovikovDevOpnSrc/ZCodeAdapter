@@ -77,19 +77,29 @@ export function requireRuntime() {
 export const adapterCredentialsPath = path.join(config.stateDir, 'credentials.json');
 export const adapterCredentialSecretPath = path.join(config.stateDir, 'credential-secret');
 
+let stateAclApplied = false;
+
+function hardenStateDirAcl() {
+  if (process.platform !== 'win32' || stateAclApplied) return;
+  stateAclApplied = true;
+  try {
+    fs.mkdirSync(config.stateDir, { recursive: true });
+    execFileSync('icacls', [
+      config.stateDir, '/inheritance:r', '/grant:r',
+      `${os.userInfo().username}:(OI)(CI)F`,
+      '*S-1-5-18:(OI)(CI)F',
+      '*S-1-5-32-544:(OI)(CI)F',
+    ], { stdio: 'ignore', windowsHide: true, timeout: 15000 });
+  } catch { /* ACL hardening is best-effort */ }
+}
+
 function ensureCredentialSecret() {
   const file = process.env.ZCODE_CREDENTIAL_SECRET_FILE || adapterCredentialSecretPath;
   if (!fs.existsSync(file)) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
-    if (process.platform === 'win32') {
-      try {
-        execFileSync('icacls', [file, '/inheritance:r', '/grant:r', `${os.userInfo().username}:F`], {
-          stdio: 'ignore', windowsHide: true, timeout: 10000,
-        });
-      } catch { /* ACL hardening is best-effort */ }
-    }
   }
+  hardenStateDirAcl();
   return file;
 }
 
