@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Test double for zcode.cjs: emits NDJSON like the real headless runtime.
 // Behavior is driven by markers in the prompt; no model calls, no quota.
+import fs from 'node:fs';
 const args = process.argv.slice(2);
 const p = args.indexOf('-p');
 const prompt = p >= 0 ? args[p + 1] : '';
@@ -33,6 +34,11 @@ if (prompt.includes('FAKE_WAIT')) {
 if (prompt.includes('FAKE_EXIT1')) {
   process.stderr.write('fake failure details\n');
   process.exit(1);
+}
+if (prompt.includes('FAKE_WRITE')) {
+  fs.writeFileSync('hello.txt', 'hello from fake');
+  out({ type: 'result', sessionId: 'sess_fake', response: 'written' });
+  process.exit(0);
 }
 if (prompt.includes('FAKE_HANG')) {
   setInterval(() => {}, 1000);

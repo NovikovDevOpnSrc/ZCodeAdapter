@@ -115,6 +115,21 @@ await waitTerminal(rj.job_id);
 const rmeta = JSON.parse(fs.readFileSync(path.join(path.dirname(pollJob(rj.job_id).events_log), 'meta.json'), 'utf8'));
 check('resume reuses session storage', rmeta.storageDir === meta7.storageDir, `${rmeta.storageDir} vs ${meta7.storageDir}`);
 
+// 7c. changed_files is the worker delta, not pre-existing repo dirt
+const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-git-'));
+const g = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true });
+g(['init', '-q']);
+fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
+g(['add', '-A']);
+g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init']);
+fs.writeFileSync(path.join(repo, 'README.md'), 'base\npre-existing dirt\n');
+const noChange = await delegateZcode({ prompt: 'FAKE_OK', cwd: repo, mode: 'plan', timeout_ms: 15000 });
+check('idle worker → empty delta', Array.isArray(noChange.changed_files) && noChange.changed_files.length === 0, JSON.stringify(noChange.changed_files));
+const writer = await delegateZcode({ prompt: 'FAKE_WRITE', cwd: repo, mode: 'yolo', timeout_ms: 15000 });
+check('writer delta only new file', JSON.stringify(writer.changed_files) === JSON.stringify(['hello.txt']), JSON.stringify(writer.changed_files));
+check('diffstat +A -D format', /^\+\d+ -\d+$/.test(writer.diffstat || ''), writer.diffstat);
+fs.rmSync(repo, { recursive: true, force: true });
+
 // 8. prune removes finished jobs
 const pruned = pruneJobs(0);
 check('prune removed finished jobs', pruned.removed >= 6, JSON.stringify(pruned));

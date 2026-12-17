@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { config, jobsDir } from './config.mjs';
-import { parseZcodeEvents, parseQwenStdout, buildResult, BLOCKED_HINT } from './extract.mjs';
+import { parseZcodeEvents, parseQwenStdout, buildResult, snapshotGit, BLOCKED_HINT } from './extract.mjs';
 import { writeJobProviderConfig } from './init.mjs';
 
 const TERMINAL = new Set(['done', 'failed', 'timeout', 'cancelled', 'blocked']);
@@ -160,6 +160,7 @@ function finalize(job, status, error) {
 
 function spawnChild(meta, { detach }) {
   const { cmd, args, env, shell, stdinText } = meta.spec;
+  snapshotGit(meta.cwd, path.join(meta.dir, 'git-snapshot.json'));
   const stdoutName = meta.kind === 'zcode' ? 'events.jsonl' : 'stdout.log';
   const outFd = fs.openSync(path.join(meta.dir, stdoutName), 'a');
   const errFd = fs.openSync(path.join(meta.dir, 'stderr.log'), 'a');

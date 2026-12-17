@@ -141,18 +141,89 @@ export function parseQwenStdout(stdoutPath) {
   return out;
 }
 
-export function gitMeta(cwd) {
+function git(cwd, args) {
+  return execFileSync('git', args, {
+    cwd, encoding: 'utf8', timeout: 10000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+  });
+}
+
+function parsePorcelainZ(raw) {
+  const entries = [];
+  const parts = raw.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const e = parts[i];
+    if (!e) continue;
+    const xy = e.slice(0, 2);
+    const p = e.slice(3);
+    if (xy[0] === 'R' || xy[0] === 'C') i++;
+    entries.push({ xy, path: p });
+  }
+  return entries;
+}
+
+function hashOf(cwd, p) {
+  try { return git(cwd, ['hash-object', '--', p]).trim(); } catch { return null; }
+}
+
+export function snapshotGit(cwd, file) {
   try {
-    const opts = { cwd, encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] };
-    const status = execFileSync('git', ['status', '--porcelain'], opts).trim();
-    if (!status) return { changed_files: [], diffstat: '' };
-    const files = status.split('\n').map((l) => l.slice(3).trim().replace(/^"|"$/g, '')).filter(Boolean);
-    let diffstat = '';
-    try {
-      const stat = execFileSync('git', ['diff', '--stat', 'HEAD'], opts).trim();
-      diffstat = stat ? stat.split('\n').pop() : '';
-    } catch { /* no HEAD yet (fresh repo) */ }
-    return { changed_files: files.slice(0, 50), diffstat };
+    git(cwd, ['rev-parse', '--is-inside-work-tree']);
+    let head = null;
+    try { head = git(cwd, ['rev-parse', 'HEAD']).trim(); } catch { /* fresh repo */ }
+    const status = parsePorcelainZ(git(cwd, ['status', '--porcelain', '-z', '--untracked-files=all']));
+    const hashes = {};
+    for (const e of status) hashes[e.path] = hashOf(cwd, e.path);
+    fs.writeFileSync(file, JSON.stringify({ head, status, hashes }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function gitDelta(cwd, snapshotFile) {
+  let snap;
+  try { snap = JSON.parse(fs.readFileSync(snapshotFile, 'utf8')); } catch { return null; }
+  try {
+    let headNow = null;
+    try { headNow = git(cwd, ['rev-parse', 'HEAD']).trim(); } catch { /* fresh repo */ }
+    const now = parsePorcelainZ(git(cwd, ['status', '--porcelain', '-z', '--untracked-files=all']));
+    const nowMap = new Map(now.map((e) => [e.path, e.xy]));
+    const beforeMap = new Map(snap.status.map((e) => [e.path, e.xy]));
+    const changed = new Set();
+    for (const p of new Set([...beforeMap.keys(), ...nowMap.keys()])) {
+      const xyB = beforeMap.get(p);
+      const xyN = nowMap.get(p);
+      if (xyB !== xyN) { changed.add(p); continue; }
+      if (xyN === undefined) continue;
+      if (hashOf(cwd, p) !== (snap.hashes[p] ?? null)) changed.add(p);
+    }
+    if (snap.head && headNow && snap.head !== headNow) {
+      for (const n of git(cwd, ['diff', '--name-only', '-z', snap.head, headNow]).split('\0')) {
+        if (n) changed.add(n);
+      }
+    }
+    const files = [...changed];
+    let adds = 0;
+    let dels = 0;
+    const base = snap.head || headNow;
+    if (files.length && base) {
+      try {
+        const num = git(cwd, ['diff', '--numstat', base, '--', ...files.slice(0, 50)]);
+        for (const line of num.split('\n')) {
+          const [a, d] = line.split('\t');
+          if (a && a !== '-') adds += Number(a) || 0;
+          if (d && d !== '-') dels += Number(d) || 0;
+        }
+      } catch { /* numstat best-effort */ }
+    }
+    for (const p of files.slice(0, 50)) {
+      if (nowMap.get(p) === '??') {
+        try { adds += fs.readFileSync(path.join(cwd, p), 'utf8').split('\n').length; } catch { /* skip */ }
+      }
+    }
+    const result = { changed_files: files.slice(0, 50), diffstat: `+${adds} -${dels}` };
+    if (files.length > 50) result.changed_files_truncated = true;
+    return result;
   } catch {
     return null;
   }
@@ -204,11 +275,12 @@ export function buildResult({ job, parsed, status, error }) {
     const tail = tailFile(result.stderr_log);
     if (tail.trim()) result.stderr_tail = tail.trim();
   }
-  if (status === 'done' || status === 'failed') {
-    const git = gitMeta(job.cwd);
-    if (git) {
-      result.changed_files = git.changed_files;
-      result.diffstat = git.diffstat;
+  if (status === 'done' || status === 'failed' || status === 'blocked') {
+    const delta = gitDelta(job.cwd, path.join(job.dir, 'git-snapshot.json'));
+    if (delta) {
+      result.changed_files = delta.changed_files;
+      result.diffstat = delta.diffstat;
+      if (delta.changed_files_truncated) result.changed_files_truncated = true;
     }
   }
   return result;
