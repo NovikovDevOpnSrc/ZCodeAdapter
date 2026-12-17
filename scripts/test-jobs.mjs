@@ -11,6 +11,7 @@ process.env.ZCODE_ADAPTER_STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-tes
 process.env.ZCODE_ADAPTER_MAX_CONCURRENT = '1';
 
 const { delegateZcode, startZcode, pollJob, cancelJob, pruneJobs } = await import('../src/agents.mjs');
+const { jobsDir } = await import('../src/config.mjs');
 const { parseQwenStdout } = await import('../src/extract.mjs');
 const { parseModelSelection } = await import('../src/init.mjs');
 
@@ -83,7 +84,7 @@ check('supervisor path: second queued', q.status === 'queued', q.status);
 await sleep(6000);
 const rh = pollJob(h.job_id);
 check('detached hang → timeout without polls', rh.status === 'timeout', rh.status);
-const hm = JSON.parse(fs.readFileSync(path.join(path.dirname(rh.events_log), 'meta.json'), 'utf8'));
+const hm = JSON.parse(fs.readFileSync(path.join(jobsDir(), h.job_id, 'meta.json'), 'utf8'));
 let workerDead = false;
 try { process.kill(hm.pid, 0); } catch { workerDead = true; }
 check('hang worker killed', workerDead);

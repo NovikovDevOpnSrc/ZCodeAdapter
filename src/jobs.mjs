@@ -456,14 +456,23 @@ export function pollJob(id, { tail = 0 } = {}) {
     }
   }
   if (job.supervisorPid && isAlive(job.supervisorPid)) {
-    return withTail({
-      status: 'running',
-      job_id: job.id,
-      kind: job.kind,
-      elapsed_ms: Date.now() - Date.parse(job.startedAt),
-      session_id: job.sessionId,
-      supervised: true,
-    }, job, tail);
+    const stuck = Date.now() > job.timeoutAt + 2000;
+    const neverStarted = !job.pid && Date.now() - Date.parse(job.startedAt) > 10000;
+    if (!stuck && !neverStarted) {
+      return withTail({
+        status: 'running',
+        job_id: job.id,
+        kind: job.kind,
+        elapsed_ms: Date.now() - Date.parse(job.startedAt),
+        session_id: job.sessionId,
+        supervised: true,
+      }, job, tail);
+    }
+    killTree(job.supervisorPid, { group: process.platform !== 'win32' });
+    if (job.pid) killTree(job.pid, { group: process.platform !== 'win32' });
+    const status = neverStarted ? 'failed' : 'timeout';
+    const error = neverStarted ? 'supervisor failed to start worker' : `exceeded ${job.timeoutMs} ms deadline (supervisor unresponsive)`;
+    return withTail(finalize(job, status, error), job, tail);
   }
   capEventLog(job);
   const parsed = parseOutput(job);

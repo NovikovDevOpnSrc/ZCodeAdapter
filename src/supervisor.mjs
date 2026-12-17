@@ -41,6 +41,14 @@ function finish(status, error, extra = {}) {
 
 function check() {
   if (finished) return;
+  try {
+    checkInner();
+  } catch (err) {
+    finish('failed', String(err?.message || err));
+  }
+}
+
+function checkInner() {
   let m;
   try { m = readMeta(jobId); } catch { return finish('failed', 'job meta vanished'); }
   if (['done', 'failed', 'timeout', 'cancelled', 'blocked'].includes(m.status)) {
