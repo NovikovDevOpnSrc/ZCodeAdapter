@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Detached-job supervisor: owns the worker, enforces the deadline, finalizes
 // meta on exit/timeout/signal, then promotes the next queued job of the kind.
-import { readMeta, spawnChild, finalize, terminalStatus, killTree } from './jobs.mjs';
+import { readMeta, spawnChild, finalize, terminalStatus, exitOutcome, killTree } from './jobs.mjs';
 import { parseZcodeEvents, parseQwenStdout } from './extract.mjs';
 
 const jobId = process.argv[2];
@@ -56,7 +56,8 @@ function check() {
       const { status, error } = terminalStatus(parsed);
       return finish(status, error);
     }
-    return finish('failed', 'process exited without a terminal result record');
+    const { status, error } = exitOutcome(m);
+    return finish(status, error);
   }
   if (Date.now() > m.timeoutAt) {
     const confirmed = killTree(m.pid, { group: process.platform !== 'win32' });

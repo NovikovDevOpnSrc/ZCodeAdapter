@@ -35,6 +35,11 @@ if (prompt.includes('FAKE_EXIT1')) {
   process.stderr.write('fake failure details\n');
   process.exit(1);
 }
+if (prompt.includes('FAKE_BUDGET')) {
+  process.stderr.write('(node:999) Warning: fake node warning\n');
+  process.stderr.write(JSON.stringify({ error: { type: 'FatalBudgetExceededError', message: 'max-wall-time exceeded', code: 55 } }) + '\n');
+  process.exit(55);
+}
 if (prompt.includes('FAKE_WRITE')) {
   fs.writeFileSync('hello.txt', 'hello from fake');
   out({ type: 'result', sessionId: 'sess_fake', response: 'written' });

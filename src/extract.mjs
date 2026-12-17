@@ -234,6 +234,27 @@ export function truncate(text, limit = config.summaryChars) {
   return text.length > limit ? text.slice(0, limit) + `… [truncated, ${text.length} chars total]` : text;
 }
 
+export function budgetErrorFromStderr(stderrPath) {
+  try {
+    const raw = fs.readFileSync(stderrPath, 'utf8').trim();
+    if (!raw) return null;
+    let obj;
+    try { obj = JSON.parse(raw); } catch {
+      const start = raw.indexOf('{');
+      const end = raw.lastIndexOf('}');
+      if (start < 0 || end <= start) return null;
+      try { obj = JSON.parse(raw.slice(start, end + 1)); } catch { return null; }
+    }
+    const err = obj?.error;
+    if (err && (err.code === 55 || err.type === 'FatalBudgetExceededError')) {
+      return err.message || 'budget exceeded (exit 55)';
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function tailFile(file, chars = 500) {
   try {
     if (!fs.existsSync(file)) return '';
@@ -272,7 +293,10 @@ export function buildResult({ job, parsed, status, error }) {
   if (status === 'blocked') result.error = truncate(error || BLOCKED_HINT, 500);
   else if (error) result.error = truncate(String(error), 500);
   if (status !== 'done') {
-    const tail = tailFile(result.stderr_log);
+    const tail = tailFile(result.stderr_log)
+      .split('\n')
+      .filter((l) => !/Warning|\(node:\d+\)/.test(l))
+      .join('\n');
     if (tail.trim()) result.stderr_tail = tail.trim();
   }
   if (status === 'done' || status === 'failed' || status === 'blocked') {

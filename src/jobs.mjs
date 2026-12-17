@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { config, jobsDir } from './config.mjs';
-import { parseZcodeEvents, parseQwenStdout, buildResult, snapshotGit, BLOCKED_HINT } from './extract.mjs';
+import { parseZcodeEvents, parseQwenStdout, buildResult, snapshotGit, budgetErrorFromStderr, BLOCKED_HINT } from './extract.mjs';
 import { writeJobProviderConfig } from './init.mjs';
 
 const TERMINAL = new Set(['done', 'failed', 'timeout', 'cancelled', 'blocked']);
@@ -153,6 +153,17 @@ function parseOutput(job) {
   return job.kind === 'zcode'
     ? parseZcodeEvents(path.join(job.dir, 'events.jsonl'))
     : parseQwenStdout(path.join(job.dir, 'stdout.log'));
+}
+
+export function exitOutcome(job) {
+  if (job.exitCode === 55) {
+    const msg = budgetErrorFromStderr(path.join(job.dir, 'stderr.log'));
+    return { status: 'timeout', error: msg || 'budget exceeded (exit 55)' };
+  }
+  const reason = job.supervisorPid && !job.pid
+    ? 'supervisor died before worker start'
+    : 'process exited without a terminal result record';
+  return { status: 'failed', error: reason };
 }
 
 export function terminalStatus(parsed) {
@@ -411,10 +422,8 @@ export function pollJob(id, { tail = 0 } = {}) {
     return withTail(finalize(job, 'failed', job.spawnError), job, tail);
   }
   if (job.exitedAt || !isAlive(job.pid)) {
-    const reason = job.supervisorPid && !job.pid
-      ? 'supervisor died before worker start'
-      : 'process exited without a terminal result record';
-    return withTail(finalize(job, 'failed', reason), job, tail);
+    const { status, error } = exitOutcome(job);
+    return withTail(finalize(job, status, error), job, tail);
   }
   if (Date.now() > job.timeoutAt) {
     const confirmed = killTree(job.pid, { group: process.platform !== 'win32' });

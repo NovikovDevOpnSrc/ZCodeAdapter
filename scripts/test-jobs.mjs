@@ -60,6 +60,12 @@ const ex = await delegateZcode({ prompt: 'FAKE_EXIT1', mode: 'plan', timeout_ms:
 check('exit1 → failed', ex.status === 'failed', ex.status);
 check('stderr_tail present', /fake failure details/.test(ex.stderr_tail || ''), ex.stderr_tail);
 
+// 3b. Qwen-style budget abort: exit 55 → timeout, message from stderr, warning stripped
+const bud = await delegateZcode({ prompt: 'FAKE_BUDGET', mode: 'plan', timeout_ms: 15000 });
+check('exit 55 → timeout', bud.status === 'timeout', bud.status);
+check('budget message from stderr', /max-wall-time/.test(bud.error || ''), bud.error);
+check('node warning stripped', !/Warning/.test(bud.stderr_tail || ''), bud.stderr_tail);
+
 // 4. hang → supervisor timeout + kill
 const hang = await delegateZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 3000 });
 check('hang → timeout', hang.status === 'timeout', hang.status);
