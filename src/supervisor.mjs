@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Detached-job supervisor: owns the worker, enforces the deadline, finalizes
 // meta on exit/timeout/signal, then promotes the next queued job of the kind.
-import { readMeta, spawnChild, finalize, terminalStatus, exitOutcome, killTree } from './jobs.mjs';
+import { readMeta, spawnChild, finalize, terminalStatus, exitOutcome, killTree, isAlive } from './jobs.mjs';
 import { parseZcodeEvents, parseQwenStdout } from './extract.mjs';
 
+const TERMINAL = ['done', 'failed', 'timeout', 'cancelled', 'blocked'];
 const jobId = process.argv[2];
 if (!jobId) {
   console.error('usage: supervisor.mjs <job_id>');
@@ -17,7 +18,7 @@ try {
   console.error(String(err.message || err));
   process.exit(1);
 }
-if (['done', 'failed', 'timeout', 'cancelled', 'blocked'].includes(meta.status)) process.exit(0);
+if (TERMINAL.includes(meta.status)) process.exit(0);
 
 let child;
 let childExited = false;
@@ -54,23 +55,26 @@ function check() {
 function checkInner() {
   let m;
   try { m = readMeta(jobId); } catch { return finish('failed', 'job meta vanished'); }
-  if (['done', 'failed', 'timeout', 'cancelled', 'blocked'].includes(m.status)) {
+  if (TERMINAL.includes(m.status)) {
+    if (meta.pid && isAlive(meta.pid)) {
+      killTree(meta.pid, { group: process.platform !== 'win32' });
+    }
     finished = true;
     process.exit(0);
   }
-  if (m.exitedAt || m.spawnError) {
-    if (m.spawnError) return finish('failed', m.spawnError);
-    const parsed = m.kind === 'zcode'
-      ? parseZcodeEvents(`${m.dir}/events.jsonl`)
-      : parseQwenStdout(`${m.dir}/stdout.log`);
-    if (parsed.terminal) {
-      if (!childExited && !m.exitedAt) {
-        terminalSeenAt ??= Date.now();
-        if (Date.now() - terminalSeenAt < 2000) return;
-      }
-      const { status, error } = terminalStatus(parsed);
-      return finish(status, error);
+  if (m.spawnError) return finish('failed', m.spawnError);
+  const parsed = m.kind === 'zcode'
+    ? parseZcodeEvents(`${m.dir}/events.jsonl`)
+    : parseQwenStdout(`${m.dir}/stdout.log`);
+  if (parsed.terminal) {
+    if (!childExited && !m.exitedAt) {
+      terminalSeenAt ??= Date.now();
+      if (Date.now() - terminalSeenAt < 500) return;
     }
+    const { status, error } = terminalStatus(parsed);
+    return finish(status, error);
+  }
+  if (m.exitedAt) {
     const { status, error } = exitOutcome(m);
     return finish(status, error);
   }

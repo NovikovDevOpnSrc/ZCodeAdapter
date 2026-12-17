@@ -41,14 +41,23 @@ export function writeMeta(meta) {
   }
 }
 
-function isAlive(pid) {
+export function isAlive(pid) {
   if (!pid) return false;
   try {
     process.kill(pid, 0);
-    return true;
   } catch (e) {
     return e.code === 'EPERM';
   }
+  if (process.platform === 'linux') {
+    try {
+      const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const close = st.lastIndexOf(')');
+      if (st.slice(close + 2, close + 3) === 'Z') return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function sleepSync(ms) {
@@ -87,6 +96,36 @@ function locksDir() {
   return dir;
 }
 
+function slotDelay() {
+  if (!process.env.ZCODE_ADAPTER_TEST_SLOT_DELAY) return;
+  sleepSync(Math.floor(Math.random() * 16));
+}
+
+function readOwner(dir) {
+  try {
+    return { owner: JSON.parse(fs.readFileSync(path.join(dir, 'owner.json'), 'utf8')) };
+  } catch (e) {
+    return { err: e };
+  }
+}
+
+function writeOwnerAtomic(dir, owner) {
+  const file = path.join(dir, 'owner.json');
+  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(owner));
+      fs.renameSync(tmp, file);
+      return true;
+    } catch (e) {
+      try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      if (e.code === 'ENOENT') return false;
+      sleepSync(10);
+    }
+  }
+  return false;
+}
+
 function slotBusy(owner) {
   if (owner.workerPid) return isAlive(owner.workerPid);
   return Date.now() - (owner.createdAt || 0) < SLOT_GRACE_MS;
@@ -97,21 +136,27 @@ function tryAcquireSlot(meta) {
   if (max === Infinity) return 0;
   for (let i = 0; i < max; i++) {
     const dir = path.join(locksDir(), `${meta.kind}-${i}`);
+    slotDelay();
     try {
       fs.mkdirSync(dir);
     } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      let owner;
-      try {
-        owner = JSON.parse(fs.readFileSync(path.join(dir, 'owner.json'), 'utf8'));
-      } catch {
-        owner = { createdAt: Date.now() };
-      }
-      if (slotBusy(owner)) continue;
+      if (e.code !== 'EEXIST') continue;
+      let stBefore;
+      try { stBefore = fs.statSync(dir); } catch { continue; }
+      const { owner } = readOwner(dir);
+      const busy = owner ? slotBusy(owner) : Date.now() - stBefore.mtimeMs < 2000;
+      if (busy) continue;
+      slotDelay();
       const stale = `${dir}.stale-${crypto.randomBytes(4).toString('hex')}`;
       try {
         fs.renameSync(dir, stale);
       } catch {
+        continue;
+      }
+      let stAfter = null;
+      try { stAfter = fs.statSync(stale); } catch { /* vanished */ }
+      if (!stAfter || stAfter.ino !== stBefore.ino) {
+        try { fs.renameSync(stale, dir); } catch { /* someone else won */ }
         continue;
       }
       fs.rmSync(stale, { recursive: true, force: true });
@@ -121,9 +166,14 @@ function tryAcquireSlot(meta) {
         continue;
       }
     }
-    fs.writeFileSync(path.join(dir, 'owner.json'), JSON.stringify({
+    slotDelay();
+    const claimed = writeOwnerAtomic(dir, {
       pid: process.pid, workerPid: null, jobId: meta.id, createdAt: Date.now(),
-    }));
+    });
+    if (!claimed) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+      continue;
+    }
     return i;
   }
   return null;
@@ -131,22 +181,64 @@ function tryAcquireSlot(meta) {
 
 export function updateSlotWorker(meta, workerPid) {
   if (meta.slot == null || maxConcurrent(meta.kind) === Infinity) return;
-  const file = path.join(locksDir(), `${meta.kind}-${meta.slot}`, 'owner.json');
+  const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
   try {
-    const owner = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (owner.jobId !== meta.id) return;
+    slotDelay();
+    const { owner } = readOwner(dir);
+    if (!owner || owner.jobId !== meta.id) return;
     owner.workerPid = workerPid;
-    fs.writeFileSync(file, JSON.stringify(owner));
-  } catch { /* slot already released */ }
+    writeOwnerAtomic(dir, owner);
+  } catch { /* never throw from slot protocol */ }
 }
 
 function releaseSlot(meta) {
   if (meta.slot == null || maxConcurrent(meta.kind) === Infinity) return;
   const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
   try {
-    const owner = JSON.parse(fs.readFileSync(path.join(dir, 'owner.json'), 'utf8'));
-    if (owner.jobId === meta.id) fs.rmSync(dir, { recursive: true, force: true });
-  } catch { /* lock already gone */ }
+    slotDelay();
+    const { owner } = readOwner(dir);
+    if (!owner || owner.jobId !== meta.id) return;
+    let stBefore;
+    try { stBefore = fs.statSync(dir); } catch { return; }
+    const priv = `${dir}.release-${crypto.randomBytes(4).toString('hex')}`;
+    try {
+      fs.renameSync(dir, priv);
+    } catch {
+      return;
+    }
+    let stAfter = null;
+    try { stAfter = fs.statSync(priv); } catch { /* vanished */ }
+    const inside = readOwner(priv);
+    if (!stAfter || stAfter.ino !== stBefore.ino || !inside.owner || inside.owner.jobId !== meta.id) {
+      try { fs.renameSync(priv, dir); } catch { /* best-effort restore */ }
+      return;
+    }
+    fs.rmSync(priv, { recursive: true, force: true });
+  } catch { /* never throw from slot protocol */ }
+}
+
+function acquireDecisionLock(job, waitMs = 3000) {
+  const lock = path.join(job.dir, 'spawn.lock');
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      fs.mkdirSync(lock);
+      try { fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid: process.pid })); } catch { /* best-effort */ }
+      return { acquired: true, reentrant: false };
+    } catch {
+      try {
+        const o = JSON.parse(fs.readFileSync(path.join(lock, 'owner.json'), 'utf8'));
+        if (o.pid === process.pid) return { acquired: true, reentrant: true };
+      } catch { /* unreadable */ }
+      if (Date.now() > deadline) return { acquired: false, reentrant: false };
+      sleepSync(20);
+    }
+  }
+}
+
+function releaseDecisionLock(job, lock) {
+  if (!lock?.acquired || lock.reentrant) return;
+  try { fs.rmSync(path.join(job.dir, 'spawn.lock'), { recursive: true, force: true }); } catch { /* ignore */ }
 }
 
 function parseOutput(job) {
@@ -197,27 +289,44 @@ function capEventLog(meta) {
 }
 
 export function finalize(job, status, error, extra = {}) {
-  const fresh = fs.existsSync(path.join(job.dir, 'meta.json')) ? readMeta(job.id) : job;
+  let fresh = fs.existsSync(path.join(job.dir, 'meta.json')) ? readMeta(job.id) : job;
   if (TERMINAL.has(fresh.status) && fresh.result) {
     Object.assign(job, fresh);
     return fresh.result;
   }
-  Object.assign(fresh, {
-    pid: job.pid ?? fresh.pid,
-    sessionId: job.sessionId ?? fresh.sessionId,
-    exitCode: job.exitCode ?? fresh.exitCode,
-  });
-  const parsed = parseOutput(fresh);
-  releaseSlot(fresh);
-  fresh.status = status;
-  fresh.endedAt = new Date().toISOString();
-  fresh.sessionId = parsed.sessionId || fresh.sessionId || null;
-  fresh.result = { ...buildResult({ job: fresh, parsed, status, error }), ...extra };
-  seedStorageTemplate(fresh);
-  writeMeta(fresh);
-  Object.assign(job, fresh);
-  promoteNextQueued(fresh.kind);
-  return fresh.result;
+  let lock = null;
+  if (fresh.status === 'queued') {
+    lock = acquireDecisionLock(fresh);
+    try {
+      const again = readMeta(job.id);
+      if (TERMINAL.has(again.status) && again.result) {
+        releaseDecisionLock(fresh, lock);
+        Object.assign(job, again);
+        return again.result;
+      }
+      fresh = again;
+    } catch { /* keep previously read meta */ }
+  }
+  try {
+    Object.assign(fresh, {
+      pid: job.pid ?? fresh.pid,
+      sessionId: job.sessionId ?? fresh.sessionId,
+      exitCode: job.exitCode ?? fresh.exitCode,
+    });
+    const parsed = parseOutput(fresh);
+    releaseSlot(fresh);
+    fresh.status = status;
+    fresh.endedAt = new Date().toISOString();
+    fresh.sessionId = parsed.sessionId || fresh.sessionId || null;
+    fresh.result = { ...buildResult({ job: fresh, parsed, status, error }), ...extra };
+    seedStorageTemplate(fresh);
+    writeMeta(fresh);
+    Object.assign(job, fresh);
+    promoteNextQueued(fresh.kind);
+    return fresh.result;
+  } finally {
+    releaseDecisionLock(fresh, lock);
+  }
 }
 
 function spawnWorker(meta) {
@@ -298,43 +407,50 @@ export function spawnChild(meta, { detach }) {
 
 function trySpawnLocked(meta, { detach }) {
   const spawnLock = path.join(meta.dir, 'spawn.lock');
+  let locked = false;
   try {
-    fs.mkdirSync(spawnLock);
-  } catch {
     try {
-      const st = fs.statSync(spawnLock);
-      const m = readMeta(meta.id);
-      const supDead = !m.supervisorPid || !isAlive(m.supervisorPid);
-      if (m.status === 'queued' && !m.pid && supDead && Date.now() - st.mtimeMs > 10000) {
-        const stale = `${spawnLock}.stale-${crypto.randomBytes(4).toString('hex')}`;
-        fs.renameSync(spawnLock, stale);
-        fs.rmSync(stale, { recursive: true, force: true });
-        fs.mkdirSync(spawnLock);
-      } else {
+      fs.mkdirSync(spawnLock);
+      locked = true;
+    } catch {
+      try {
+        const st = fs.statSync(spawnLock);
+        const m = readMeta(meta.id);
+        const supDead = !m.supervisorPid || !isAlive(m.supervisorPid);
+        if (m.status === 'queued' && !m.pid && supDead && Date.now() - st.mtimeMs > 10000) {
+          const stale = `${spawnLock}.stale-${crypto.randomBytes(4).toString('hex')}`;
+          fs.renameSync(spawnLock, stale);
+          fs.rmSync(stale, { recursive: true, force: true });
+          fs.mkdirSync(spawnLock);
+          locked = true;
+        } else {
+          return false;
+        }
+      } catch {
         return false;
       }
-    } catch {
-      return false;
     }
-  }
-  const fresh = readMeta(meta.id);
-  if (fresh.status !== 'queued') return false;
-  fresh.slot = tryAcquireSlot(fresh);
-  if (fresh.slot == null) {
-    fs.rmSync(spawnLock, { recursive: true, force: true });
-    return false;
-  }
-  try {
-    spawnChild(fresh, { detach });
-  } catch (err) {
-    releaseSlot(fresh);
-    fs.rmSync(spawnLock, { recursive: true, force: true });
-    finalize(fresh, 'failed', String(err));
+    try { fs.writeFileSync(path.join(spawnLock, 'owner.json'), JSON.stringify({ pid: process.pid })); } catch { /* best-effort */ }
+    slotDelay();
+    const fresh = readMeta(meta.id);
+    if (fresh.status !== 'queued') return false;
+    fresh.slot = tryAcquireSlot(fresh);
+    if (fresh.slot == null) return false;
+    try {
+      spawnChild(fresh, { detach });
+    } catch (err) {
+      releaseSlot(fresh);
+      finalize(fresh, 'failed', String(err));
+      Object.assign(meta, fresh);
+      return true;
+    }
     Object.assign(meta, fresh);
     return true;
+  } finally {
+    if (locked) {
+      try { fs.rmSync(spawnLock, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
   }
-  Object.assign(meta, fresh);
-  return true;
 }
 
 export function promoteNextQueued(kind) {
@@ -592,7 +708,11 @@ export function pollJob(id, { tail = 0 } = {}) {
           writeMeta(job);
         } else if (Date.now() - Date.parse(job.resultSeenAt) > 2000) {
           const { status, error } = parsed.terminal ? terminalStatus(parsed) : exitOutcome(job);
-          return withTail(finalize(job, status, error), job, tail);
+          const res = finalize(job, status, error);
+          if (isAlive(job.supervisorPid)) {
+            killTree(job.supervisorPid, { group: process.platform !== 'win32' });
+          }
+          return withTail(res, job, tail);
         }
       }
       return withTail({
@@ -655,16 +775,24 @@ function withTail(result, job, tail) {
 export function cancelJob(id) {
   const job = readMeta(id);
   if (TERMINAL.has(job.status)) return job.result;
-  let confirmed = true;
-  if (job.supervisorPid && isAlive(job.supervisorPid)) {
-    confirmed = killTree(job.supervisorPid, { group: process.platform !== 'win32' });
-    if (job.pid && isAlive(job.pid)) {
-      confirmed = killTree(job.pid, { group: process.platform !== 'win32' }) && confirmed;
+  let lock = null;
+  if (job.status === 'queued') lock = acquireDecisionLock(job);
+  try {
+    const fresh = readMeta(id);
+    if (TERMINAL.has(fresh.status) && fresh.result) return fresh.result;
+    let confirmed = true;
+    if (fresh.supervisorPid && isAlive(fresh.supervisorPid)) {
+      confirmed = killTree(fresh.supervisorPid, { group: process.platform !== 'win32' });
+      if (fresh.pid && isAlive(fresh.pid)) {
+        confirmed = killTree(fresh.pid, { group: process.platform !== 'win32' }) && confirmed;
+      }
+    } else if (fresh.pid) {
+      confirmed = killTree(fresh.pid, { group: process.platform !== 'win32' });
     }
-  } else if (job.pid) {
-    confirmed = killTree(job.pid, { group: process.platform !== 'win32' });
+    return finalize(fresh, 'cancelled', 'cancelled by caller', confirmed ? {} : { kill_confirmed: false });
+  } finally {
+    releaseDecisionLock(job, lock);
   }
-  return finalize(job, 'cancelled', 'cancelled by caller', confirmed ? {} : { kill_confirmed: false });
 }
 
 export function listJobs(limit = 20) {
