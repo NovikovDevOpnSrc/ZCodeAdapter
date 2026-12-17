@@ -1,0 +1,75 @@
+#!/usr/bin/env node
+// Detached-job supervisor: owns the worker, enforces the deadline, finalizes
+// meta on exit/timeout/signal, then promotes the next queued job of the kind.
+import { readMeta, spawnChild, finalize, terminalStatus, killTree } from './jobs.mjs';
+import { parseZcodeEvents, parseQwenStdout } from './extract.mjs';
+
+const jobId = process.argv[2];
+if (!jobId) {
+  console.error('usage: supervisor.mjs <job_id>');
+  process.exit(1);
+}
+
+let meta;
+try {
+  meta = readMeta(jobId);
+} catch (err) {
+  console.error(String(err.message || err));
+  process.exit(1);
+}
+if (['done', 'failed', 'timeout', 'cancelled', 'blocked'].includes(meta.status)) process.exit(0);
+
+let child;
+try {
+  child = spawnChild(meta, { detach: false });
+} catch (err) {
+  finalize(meta, 'failed', String(err));
+  process.exit(1);
+}
+
+let finished = false;
+function finish(status, error, extra = {}) {
+  if (finished) return;
+  finished = true;
+  try {
+    finalize(meta, status, error, extra);
+  } catch (err) {
+    console.error(String(err.message || err));
+  }
+  process.exit(0);
+}
+
+function check() {
+  if (finished) return;
+  let m;
+  try { m = readMeta(jobId); } catch { return finish('failed', 'job meta vanished'); }
+  if (['done', 'failed', 'timeout', 'cancelled', 'blocked'].includes(m.status)) {
+    finished = true;
+    process.exit(0);
+  }
+  if (m.exitedAt || m.spawnError) {
+    if (m.spawnError) return finish('failed', m.spawnError);
+    const parsed = m.kind === 'zcode'
+      ? parseZcodeEvents(`${m.dir}/events.jsonl`)
+      : parseQwenStdout(`${m.dir}/stdout.log`);
+    if (parsed.terminal) {
+      const { status, error } = terminalStatus(parsed);
+      return finish(status, error);
+    }
+    return finish('failed', 'process exited without a terminal result record');
+  }
+  if (Date.now() > m.timeoutAt) {
+    const confirmed = killTree(m.pid, { group: process.platform !== 'win32' });
+    return finish('timeout', `exceeded ${m.timeoutMs} ms supervisor deadline`, confirmed ? {} : { kill_confirmed: false });
+  }
+}
+
+const timer = setInterval(check, 300);
+child.on('exit', () => setTimeout(check, 50));
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    const confirmed = killTree(meta.pid, { group: process.platform !== 'win32' });
+    finish('cancelled', `supervisor received ${sig}`, confirmed ? {} : { kill_confirmed: false });
+  });
+}
+check();

@@ -70,6 +70,20 @@ await sleep(700);
 const cancelled = cancelJob(slow.job_id);
 check('cancel → cancelled', cancelled.status === 'cancelled', cancelled.status);
 
+// 5b. detached deadline enforced without any poll; queue auto-promotes
+const h = startZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 3000 });
+const q = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 30000 });
+check('supervisor path: second queued', q.status === 'queued', q.status);
+await sleep(6000);
+const rh = pollJob(h.job_id);
+check('detached hang → timeout without polls', rh.status === 'timeout', rh.status);
+const hm = JSON.parse(fs.readFileSync(path.join(path.dirname(rh.events_log), 'meta.json'), 'utf8'));
+let workerDead = false;
+try { process.kill(hm.pid, 0); } catch { workerDead = true; }
+check('hang worker killed', workerDead);
+const rq = await waitTerminal(q.job_id, 15000);
+check('queued auto-promoted after finish', rq.status === 'done', rq.status);
+
 // 6. concurrency semaphore (max=1): second job queues, then runs after first finishes
 const a = startZcode({ prompt: 'FAKE_SLOW', mode: 'plan', timeout_ms: 30000 });
 const b = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 30000 });

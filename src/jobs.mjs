@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { config, jobsDir } from './config.mjs';
 import { parseZcodeEvents, parseQwenStdout, buildResult, snapshotGit, BLOCKED_HINT } from './extract.mjs';
 import { writeJobProviderConfig } from './init.mjs';
@@ -9,19 +10,35 @@ import { writeJobProviderConfig } from './init.mjs';
 const TERMINAL = new Set(['done', 'failed', 'timeout', 'cancelled', 'blocked']);
 const MAX_EVENT_BYTES = 10 * 1024 * 1024;
 const KEEP_TAIL_BYTES = 1024 * 1024;
+const SLOT_GRACE_MS = 30000;
+const supervisorPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'supervisor.mjs');
 
 function jobDir(id) {
   return path.join(jobsDir(), id);
 }
 
-function readMeta(id) {
+export function readMeta(id) {
   const p = path.join(jobDir(id), 'meta.json');
   if (!fs.existsSync(p)) throw new Error(`Unknown job: ${id}`);
   return JSON.parse(fs.readFileSync(p, 'utf8'));
 }
 
-function writeMeta(meta) {
-  fs.writeFileSync(path.join(meta.dir, 'meta.json'), JSON.stringify(meta, null, 2));
+export function writeMeta(meta) {
+  const file = path.join(meta.dir, 'meta.json');
+  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
+  fs.writeFileSync(tmp, JSON.stringify(meta, null, 2));
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(tmp, file);
+      return;
+    } catch (e) {
+      if (attempt >= 5) {
+        try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+        throw e;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
 }
 
 function isAlive(pid) {
@@ -34,19 +51,34 @@ function isAlive(pid) {
   }
 }
 
-function killTree(pid) {
-  if (!pid || !isAlive(pid)) return;
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+export function killTree(pid, { group = false } = {}) {
+  if (!pid || !isAlive(pid)) return true;
   if (process.platform === 'win32') {
-    spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-  } else {
-    try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
+    for (let i = 0; i < 2; i++) {
+      spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 15000 });
+      if (!isAlive(pid)) return true;
+    }
+    return !isAlive(pid);
   }
+  const target = group ? -pid : pid;
+  try { process.kill(target, 'SIGTERM'); } catch { /* already gone */ }
+  let deadline = Date.now() + 5000;
+  while (Date.now() < deadline && isAlive(pid)) sleepSync(200);
+  if (!isAlive(pid)) return true;
+  try { process.kill(target, 'SIGKILL'); } catch { /* already gone */ }
+  deadline = Date.now() + 2000;
+  while (Date.now() < deadline && isAlive(pid)) sleepSync(200);
+  return !isAlive(pid);
 }
 
 function maxConcurrent(kind) {
   if (kind !== 'zcode') return Infinity;
-  const n = Number(process.env.ZCODE_ADAPTER_MAX_CONCURRENT || 1);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1;
+  const n = Number(process.env.ZCODE_ADAPTER_MAX_CONCURRENT || 2);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 2;
 }
 
 function locksDir() {
@@ -54,8 +86,6 @@ function locksDir() {
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
-
-const SLOT_GRACE_MS = 30000;
 
 function slotBusy(owner) {
   if (owner.workerPid) return isAlive(owner.workerPid);
@@ -125,6 +155,14 @@ function parseOutput(job) {
     : parseQwenStdout(path.join(job.dir, 'stdout.log'));
 }
 
+export function terminalStatus(parsed) {
+  if (parsed.terminalError) return { status: 'failed', error: parsed.terminalError };
+  if (parsed.denials?.length || ['waiting', 'paused', 'running'].includes(parsed.projectionStatus)) {
+    return { status: 'blocked', error: BLOCKED_HINT };
+  }
+  return { status: 'done', error: null };
+}
+
 function capEventLog(meta) {
   const file = path.join(meta.dir, meta.kind === 'zcode' ? 'events.jsonl' : 'stdout.log');
   try {
@@ -147,18 +185,26 @@ function capEventLog(meta) {
   } catch { /* keep full log on failure */ }
 }
 
-function finalize(job, status, error) {
-  const parsed = parseOutput(job);
-  releaseSlot(job);
-  job.status = status;
-  job.endedAt = new Date().toISOString();
-  job.sessionId = parsed.sessionId || job.sessionId || null;
-  job.result = buildResult({ job, parsed, status, error });
-  writeMeta(job);
-  return job.result;
+export function finalize(job, status, error, extra = {}) {
+  const fresh = fs.existsSync(path.join(job.dir, 'meta.json')) ? readMeta(job.id) : job;
+  Object.assign(fresh, {
+    pid: job.pid ?? fresh.pid,
+    sessionId: job.sessionId ?? fresh.sessionId,
+    exitCode: job.exitCode ?? fresh.exitCode,
+  });
+  const parsed = parseOutput(fresh);
+  releaseSlot(fresh);
+  fresh.status = status;
+  fresh.endedAt = new Date().toISOString();
+  fresh.sessionId = parsed.sessionId || fresh.sessionId || null;
+  fresh.result = { ...buildResult({ job: fresh, parsed, status, error }), ...extra };
+  writeMeta(fresh);
+  Object.assign(job, fresh);
+  promoteNextQueued(fresh.kind);
+  return fresh.result;
 }
 
-function spawnChild(meta, { detach }) {
+function spawnWorker(meta) {
   const { cmd, args, env, shell, stdinText } = meta.spec;
   snapshotGit(meta.cwd, path.join(meta.dir, 'git-snapshot.json'));
   const stdoutName = meta.kind === 'zcode' ? 'events.jsonl' : 'stdout.log';
@@ -166,10 +212,10 @@ function spawnChild(meta, { detach }) {
   const errFd = fs.openSync(path.join(meta.dir, 'stderr.log'), 'a');
   const child = spawn(cmd, args, {
     cwd: meta.cwd,
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...env, ZCODE_ADAPTER_WORKER: meta.id },
     shell,
     stdio: [stdinText != null ? 'pipe' : 'ignore', outFd, errFd],
-    detached: detach,
+    detached: process.platform !== 'win32',
     windowsHide: true,
   });
   fs.closeSync(outFd);
@@ -192,21 +238,35 @@ function spawnChild(meta, { detach }) {
       writeMeta(m);
     } catch { /* ignore */ }
   });
-  if (detach) {
-    child.unref();
-  } else {
-    child.on('exit', (code, signal) => {
-      try {
-        const m = readMeta(meta.id);
-        if (TERMINAL.has(m.status)) return;
-        m.exitCode = code;
-        m.signal = signal || null;
-        m.exitedAt = new Date().toISOString();
-        writeMeta(m);
-      } catch { /* job dir removed */ }
-    });
-  }
-  return child.pid;
+  child.on('exit', (code, signal) => {
+    try {
+      const m = readMeta(meta.id);
+      if (TERMINAL.has(m.status)) return;
+      m.exitCode = code;
+      m.signal = signal || null;
+      m.exitedAt = new Date().toISOString();
+      writeMeta(m);
+    } catch { /* job dir removed */ }
+  });
+  return child;
+}
+
+export function spawnChild(meta, { detach }) {
+  if (!detach) return spawnWorker(meta);
+  const logFd = fs.openSync(path.join(meta.dir, 'supervisor.log'), 'a');
+  const sup = spawn(config.nodeBin, [supervisorPath, meta.id], {
+    cwd: meta.cwd,
+    env: { ...process.env },
+    stdio: ['ignore', logFd, logFd],
+    detached: true,
+    windowsHide: true,
+  });
+  fs.closeSync(logFd);
+  sup.unref();
+  meta.supervisorPid = sup.pid;
+  meta.status = 'running';
+  writeMeta(meta);
+  return sup;
 }
 
 function trySpawnLocked(meta, { detach }) {
@@ -234,6 +294,26 @@ function trySpawnLocked(meta, { detach }) {
   }
   Object.assign(meta, fresh);
   return true;
+}
+
+export function promoteNextQueued(kind) {
+  const dir = jobsDir();
+  const queued = [];
+  for (const name of fs.readdirSync(dir)) {
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(dir, name, 'meta.json'), 'utf8'));
+      if (m.kind === kind && m.status === 'queued') queued.push(m);
+    } catch { /* skip corrupt */ }
+  }
+  queued.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+  for (const m of queued) {
+    if (Date.now() > m.timeoutAt) {
+      finalize(m, 'timeout', 'queue deadline exceeded before a worker slot freed up');
+      continue;
+    }
+    if (trySpawnLocked(m, { detach: true })) return m.id;
+  }
+  return null;
 }
 
 function findStorageBySession(sessionId) {
@@ -266,7 +346,7 @@ export function startJob(spec) {
     jobEnv.ZCODE_STORAGE_DIR = storageDir;
   }
   const meta = {
-    id, kind, pid: null, status: 'queued', cwd, mode, model, resume, prompt,
+    id, kind, pid: null, supervisorPid: null, status: 'queued', cwd, mode, model, resume, prompt,
     dir, storageDir, startedAt: new Date().toISOString(),
     timeoutAt: Date.now() + timeoutMs,
     timeoutMs, sessionId: null, exitCode: null, exitedAt: null, slot: null,
@@ -286,7 +366,7 @@ export function startJob(spec) {
     finalize(meta, 'failed', String(err));
     return { job_id: id, status: 'failed', error: String(err) };
   }
-  return { job_id: id, pid: meta.pid, status: 'running', timeout_ms: timeoutMs };
+  return { job_id: id, pid: meta.pid, supervisor_pid: meta.supervisorPid, status: meta.status, timeout_ms: timeoutMs };
 }
 
 export function pollJob(id, { tail = 0 } = {}) {
@@ -307,6 +387,16 @@ export function pollJob(id, { tail = 0 } = {}) {
       }, job, tail);
     }
   }
+  if (job.supervisorPid && isAlive(job.supervisorPid)) {
+    return withTail({
+      status: 'running',
+      job_id: job.id,
+      kind: job.kind,
+      elapsed_ms: Date.now() - Date.parse(job.startedAt),
+      session_id: job.sessionId,
+      supervised: true,
+    }, job, tail);
+  }
   capEventLog(job);
   const parsed = parseOutput(job);
   if (parsed.sessionId && parsed.sessionId !== job.sessionId) {
@@ -314,25 +404,21 @@ export function pollJob(id, { tail = 0 } = {}) {
     writeMeta(job);
   }
   if (parsed.terminal) {
-    let status = 'done';
-    let error = parsed.terminalError;
-    if (parsed.terminalError) {
-      status = 'failed';
-    } else if (parsed.denials?.length || ['waiting', 'paused', 'running'].includes(parsed.projectionStatus)) {
-      status = 'blocked';
-      error = BLOCKED_HINT;
-    }
+    const { status, error } = terminalStatus(parsed);
     return withTail(finalize(job, status, error), job, tail);
   }
   if (job.spawnError) {
     return withTail(finalize(job, 'failed', job.spawnError), job, tail);
   }
   if (job.exitedAt || !isAlive(job.pid)) {
-    return withTail(finalize(job, 'failed', 'process exited without a terminal result record'), job, tail);
+    const reason = job.supervisorPid && !job.pid
+      ? 'supervisor died before worker start'
+      : 'process exited without a terminal result record';
+    return withTail(finalize(job, 'failed', reason), job, tail);
   }
   if (Date.now() > job.timeoutAt) {
-    killTree(job.pid);
-    return withTail(finalize(job, 'timeout', `exceeded ${job.timeoutMs} ms supervisor deadline`), job, tail);
+    const confirmed = killTree(job.pid, { group: process.platform !== 'win32' });
+    return withTail(finalize(job, 'timeout', `exceeded ${job.timeoutMs} ms supervisor deadline`, confirmed ? {} : { kill_confirmed: false }), job, tail);
   }
   return withTail({
     status: 'running',
@@ -358,8 +444,16 @@ function withTail(result, job, tail) {
 export function cancelJob(id) {
   const job = readMeta(id);
   if (TERMINAL.has(job.status)) return job.result;
-  if (job.pid) killTree(job.pid);
-  return finalize(job, 'cancelled', 'cancelled by caller');
+  let confirmed = true;
+  if (job.supervisorPid && isAlive(job.supervisorPid)) {
+    confirmed = killTree(job.supervisorPid, { group: process.platform !== 'win32' });
+    if (job.pid && isAlive(job.pid)) {
+      confirmed = killTree(job.pid, { group: process.platform !== 'win32' }) && confirmed;
+    }
+  } else if (job.pid) {
+    confirmed = killTree(job.pid, { group: process.platform !== 'win32' });
+  }
+  return finalize(job, 'cancelled', 'cancelled by caller', confirmed ? {} : { kill_confirmed: false });
 }
 
 export function listJobs(limit = 20) {
@@ -378,35 +472,50 @@ export function listJobs(limit = 20) {
   return metas.slice(0, limit);
 }
 
-export function pruneJobs(olderThanMs) {
+export function pruneJobs(olderThanMs, storageTtlMs = 24 * 3600 * 1000) {
   const dir = jobsDir();
   const cutoff = Date.now() - olderThanMs;
+  const storageCutoff = Date.now() - storageTtlMs;
   let removed = 0;
   let kept = 0;
+  let storagesRemoved = 0;
   for (const name of fs.readdirSync(dir)) {
     const jobPath = path.join(dir, name);
     try {
       const m = JSON.parse(fs.readFileSync(path.join(jobPath, 'meta.json'), 'utf8'));
       const stamp = Date.parse(m.endedAt || m.startedAt);
       if (TERMINAL.has(m.status) && stamp < cutoff) {
-        if (m.pid && isAlive(m.pid)) { kept++; continue; }
+        if ((m.pid && isAlive(m.pid)) || (m.supervisorPid && isAlive(m.supervisorPid))) { kept++; continue; }
         fs.rmSync(jobPath, { recursive: true, force: true });
         removed++;
       } else {
+        if (TERMINAL.has(m.status) && stamp < storageCutoff && m.storageDir && fs.existsSync(m.storageDir)) {
+          fs.rmSync(m.storageDir, { recursive: true, force: true });
+          m.storageDir = null;
+          writeMeta(m);
+          storagesRemoved++;
+        }
         kept++;
       }
     } catch {
       kept++;
     }
   }
-  return { removed, kept };
+  return { removed, kept, storages_removed: storagesRemoved };
 }
 
-export async function runSync(spec, { pollIntervalMs = 1000 } = {}) {
+export async function runSync(spec, { pollIntervalMs = 500, maxWaitMs = Infinity, signal = null } = {}) {
   const { job_id } = startJob({ ...spec, detach: false });
+  const deadline = Date.now() + maxWaitMs;
   for (;;) {
+    if (signal?.aborted) {
+      return cancelJob(job_id);
+    }
     const r = pollJob(job_id);
     if (TERMINAL.has(r.status)) return r;
+    if (Date.now() >= deadline) {
+      return { status: 'running', job_id, kind: spec.kind, hint: 'wait budget exhausted; poll job_poll or cancel job_cancel' };
+    }
     await new Promise((res) => setTimeout(res, pollIntervalMs));
   }
 }
