@@ -198,6 +198,10 @@ function capEventLog(meta) {
 
 export function finalize(job, status, error, extra = {}) {
   const fresh = fs.existsSync(path.join(job.dir, 'meta.json')) ? readMeta(job.id) : job;
+  if (TERMINAL.has(fresh.status) && fresh.result) {
+    Object.assign(job, fresh);
+    return fresh.result;
+  }
   Object.assign(fresh, {
     pid: job.pid ?? fresh.pid,
     sessionId: job.sessionId ?? fresh.sessionId,
@@ -581,6 +585,16 @@ export function pollJob(id, { tail = 0 } = {}) {
     const supStart = Date.parse(job.supervisorStartedAt || job.startedAt);
     const neverStarted = !job.pid && Date.now() - supStart > 10000;
     if (!stuck && !neverStarted) {
+      const parsed = parseOutput(job);
+      if (parsed.terminal || job.exitedAt) {
+        if (!job.resultSeenAt) {
+          job.resultSeenAt = new Date().toISOString();
+          writeMeta(job);
+        } else if (Date.now() - Date.parse(job.resultSeenAt) > 2000) {
+          const { status, error } = parsed.terminal ? terminalStatus(parsed) : exitOutcome(job);
+          return withTail(finalize(job, status, error), job, tail);
+        }
+      }
       return withTail({
         status: 'running',
         job_id: job.id,
