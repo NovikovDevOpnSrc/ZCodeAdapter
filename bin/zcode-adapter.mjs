@@ -88,6 +88,7 @@ if (!command || command === 'help' || opts.help) {
 try {
   let result;
   let code = 0;
+  let keepAlive = false;
   switch (command) {
     case 'run': result = await delegateZcode(opts); code = exitCodeFor(result.status); break;
     case 'start': result = startZcode(opts); break;
@@ -108,11 +109,14 @@ try {
     case 'doctor': result = runDoctor(); code = result.ok ? 0 : 1; break;
     case 'init': result = initProviderConfig({ model: opts.model }); break;
     case 'login': code = await loginZcode({ family: args[0] || 'zai', noBrowser: !opts.browser }); break;
-    case 'mcp': await import('../src/mcp-server.mjs'); break;
+    case 'mcp':
+      await import('../src/mcp-server.mjs');
+      keepAlive = true;
+      break;
     default: throw new Error(`Unknown command: ${command}. Try 'zcode-adapter help'.`);
   }
   if (result !== undefined) console.log(JSON.stringify(result, null, 2));
-  process.exit(code);
+  if (!keepAlive) process.exit(code);
 } catch (err) {
   console.error(String(err?.message || err));
   process.exit(1);

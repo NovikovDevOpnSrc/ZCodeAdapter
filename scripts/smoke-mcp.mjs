@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const child = spawn(process.execPath, [path.join(root, 'src', 'mcp-server.mjs')], {
+const child = spawn(process.execPath, [path.join(root, 'bin', 'zcode-adapter.mjs'), 'mcp'], {
   cwd: root, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
 });
 
