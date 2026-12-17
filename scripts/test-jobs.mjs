@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -169,6 +169,48 @@ check('qwen ndjson error parse', pq.terminalError === 'too many', pq.terminalErr
 fs.writeFileSync(tmp, JSON.stringify({ type: 'result', subtype: 'success', result: 'partial', permission_denials: [{ tool_name: 'Bash', tool_input: { command: 'rm -rf /' } }] }));
 pq = parseQwenStdout(tmp);
 check('qwen permission_denials parse', pq.denials.length === 1 && pq.denials[0].tool === 'Bash', JSON.stringify(pq.denials));
+
+// 9b. runSync wait budget → running + job_id; abort signal → cancelled
+const rw = await delegateZcode({ prompt: 'FAKE_SLOW', mode: 'plan', timeout_ms: 30000, maxWaitMs: 1500 });
+check('run wait budget → running', rw.status === 'running' && !!rw.job_id, rw.status);
+cancelJob(rw.job_id);
+const ac = new AbortController();
+const rp = delegateZcode({ prompt: 'FAKE_SLOW', mode: 'plan', timeout_ms: 30000, signal: ac.signal });
+setTimeout(() => ac.abort(), 800);
+const ra2 = await rp;
+check('signal abort → cancelled', ra2.status === 'cancelled', ra2.status);
+
+// 9c. recursion guard: ZCODE_ADAPTER_WORKER disables delegation tools
+const guard = spawn(process.execPath, [path.join(root, 'src', 'mcp-server.mjs')], {
+  env: { ...process.env, ZCODE_ADAPTER_WORKER: 'guard-test' },
+  stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
+});
+let gbuf = '';
+const gpending = new Map();
+guard.stdout.on('data', (c) => {
+  gbuf += c.toString('utf8');
+  let i;
+  while ((i = gbuf.indexOf('\n')) >= 0) {
+    const line = gbuf.slice(0, i).trim();
+    gbuf = gbuf.slice(i + 1);
+    if (!line) continue;
+    try {
+      const msg = JSON.parse(line);
+      if (msg.id != null && gpending.has(msg.id)) { gpending.get(msg.id)(msg); gpending.delete(msg.id); }
+    } catch { /* ignore */ }
+  }
+});
+const greq = (method, params) => new Promise((res, rej) => {
+  const id = Math.floor(Math.random() * 1e9);
+  const t = setTimeout(() => rej(new Error('guard timeout')), 15000);
+  gpending.set(id, (m) => { clearTimeout(t); res(m); });
+  guard.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+});
+await greq('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } });
+guard.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+const gcall = await greq('tools/call', { name: 'zcode_run', arguments: { prompt: 'FAKE_OK', timeout_ms: 10000 } });
+check('recursion guard rejects delegation', gcall.result?.isError === true && /recursive/.test(gcall.result?.content?.[0]?.text || ''), JSON.stringify(gcall.result).slice(0, 120));
+guard.kill();
 
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');

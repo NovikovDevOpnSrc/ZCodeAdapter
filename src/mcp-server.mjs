@@ -27,6 +27,8 @@ const delegateFields = {
   resume: z.string().optional().describe('session_id from a previous result; continues that session with only the new delta.'),
 };
 
+const RUN_WAIT_MS = Number(process.env.ZCODE_ADAPTER_RUN_WAIT_MS || 25000);
+
 function ok(data) {
   return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
 }
@@ -45,17 +47,30 @@ function wrap(fn) {
   };
 }
 
+function wrapDelegate(fn) {
+  return async (args, extra) => {
+    if (process.env.ZCODE_ADAPTER_WORKER) {
+      return fail('recursive delegation disabled: this process is itself an adapter worker');
+    }
+    try {
+      return ok(await fn({ ...args, maxWaitMs: RUN_WAIT_MS, signal: extra?.signal ?? null }));
+    } catch (err) {
+      return fail(err);
+    }
+  };
+}
+
 const modelField = z.string().optional().describe('Per-task model override: providerId/modelId[$reasoningLevel], e.g. account:zai-individual-coding-plan/GLM-5.3-Flash$low (cheap research) or …/GLM-5.4$high (complex edits). Without $level the cheapest available level is used. Default: adapter configured model.');
 
 server.registerTool('zcode_run', {
-  description: 'Delegate a subtask to ZCode (GLM) and wait for the compact result. Use for short tasks; for long/parallel work use zcode_start + job_poll. ZCode tasks share a worker slot (queue): status may start as queued.',
+  description: 'Delegate a subtask to ZCode (GLM) and wait up to the wait budget (ZCODE_ADAPTER_RUN_WAIT_MS, default 25000 ms — below the 30 s ZCode MCP call timeout). If still running, returns status:running + job_id: continue with job_poll. Client abort cancels the job. For long/parallel work prefer zcode_start + job_poll. ZCode tasks share worker slots (queue).',
   inputSchema: {
     ...delegateFields,
     mode: z.enum(ZCODE_MODES).optional().describe('Permission mode. Headless reality: plan (read-only) and yolo (full, default) work; edit allows file edits but denies shell; build/guarded deny permission-gated tools → status blocked.'),
     model: modelField,
     attach: z.array(z.string()).optional().describe('Local file paths to attach to the prompt.'),
   },
-}, wrap(delegateZcode));
+}, wrapDelegate(delegateZcode));
 
 server.registerTool('zcode_start', {
   description: 'Start an async ZCode (GLM) subtask; returns job_id immediately (status running or queued when the worker slot is busy). Poll with job_poll, stop with job_cancel.',
@@ -65,16 +80,16 @@ server.registerTool('zcode_start', {
     model: modelField,
     attach: z.array(z.string()).optional(),
   },
-}, wrap(startZcode));
+}, wrapDelegate(startZcode));
 
 server.registerTool('qwen_run', {
-  description: 'Delegate a subtask to Qwen Code and wait for the compact result. Reverse direction (e.g. ZCode orchestrates Qwen).',
+  description: 'Delegate a subtask to Qwen Code and wait up to the wait budget (default 25000 ms); if still running returns status:running + job_id for job_poll. Client abort cancels the job. Reverse direction (e.g. ZCode orchestrates Qwen).',
   inputSchema: {
     ...delegateFields,
     approval_mode: z.enum(QWEN_MODES).optional().describe('Qwen approval mode; default auto. Use plan for read-only research.'),
     max_tool_calls: z.number().int().min(0).optional().describe('Native Qwen tool-call budget.'),
   },
-}, wrap(delegateQwen));
+}, wrapDelegate(delegateQwen));
 
 server.registerTool('qwen_start', {
   description: 'Start an async Qwen Code subtask; returns job_id immediately. Poll with job_poll.',
@@ -83,7 +98,7 @@ server.registerTool('qwen_start', {
     approval_mode: z.enum(QWEN_MODES).optional(),
     max_tool_calls: z.number().int().min(0).optional(),
   },
-}, wrap(startQwen));
+}, wrapDelegate(startQwen));
 
 server.registerTool('job_poll', {
   description: 'Poll an async job. Returns status queued|running|done|failed|timeout|cancelled|blocked; on completion the compact result (summary, session_id, changed_files, diffstat, log paths; stderr_tail on failure; permission_denials/projection_status when blocked). blocked = worker was denied permissions or stalled; rerun with mode=yolo within scope. Polling also schedules queued jobs when a worker slot frees up.',

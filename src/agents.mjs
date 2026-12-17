@@ -81,9 +81,10 @@ export function qwenSpec(opts) {
   };
 }
 
-export const delegateZcode = (opts) => runSync(zcodeSpec(opts));
+const runOpts = (opts) => ({ maxWaitMs: opts.maxWaitMs ?? Infinity, signal: opts.signal ?? null });
+export const delegateZcode = (opts) => runSync(zcodeSpec(opts), runOpts(opts));
 export const startZcode = (opts) => startJob({ ...zcodeSpec(opts), detach: true });
-export const delegateQwen = (opts) => runSync(qwenSpec(opts));
+export const delegateQwen = (opts) => runSync(qwenSpec(opts), runOpts(opts));
 export const startQwen = (opts) => startJob({ ...qwenSpec(opts), detach: true });
 
 export function loginZcode({ family = 'zai', noBrowser = true } = {}) {
