@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
 import {
   delegateZcode, startZcode, delegateQwen, startQwen,
   pollJob, cancelJob, listJobs, loginZcode, pruneJobs,
@@ -38,6 +39,10 @@ Options:
   --resume <session_id>   continue a previous session with a delta prompt
   --attach <path>         attach a local file to the ZCode prompt (repeatable)
   --max-tool-calls <n>    Qwen native tool-call budget
+  --max-tokens <n>        adapter-enforced token budget (integer >= 1000)
+  --output-schema <json|@file>  JSON Schema for structured_output (Qwen native; ZCode validated)
+  --preset <name>         read-only review preset: review | adversarial_review (forces plan)
+  --base-ref <ref>        git ref for review scope (default: working tree vs HEAD)
   --tail N / --limit N    poll event tail / jobs list size
 
 Exit codes (run/qwen-run/poll): 0 done, 1 failed, 2 timeout, 3 cancelled.
@@ -64,6 +69,10 @@ function parseArgs(argv) {
       case 'resume': opts.resume = val; break;
       case 'attach': opts.attach.push(val); break;
       case 'max-tool-calls': opts.max_tool_calls = Number(val); break;
+      case 'max-tokens': opts.max_tokens = Number(val); break;
+      case 'output-schema': opts.output_schema = JSON.parse(val.startsWith('@') ? fs.readFileSync(val.slice(1), 'utf8') : val); break;
+      case 'preset': opts.preset = val; break;
+      case 'base-ref': opts.base_ref = val; break;
       case 'model': opts.model = val; break;
       case 'older-than': opts.older_than = val; break;
       case 'tail': opts.tail = Number(val); break;

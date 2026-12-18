@@ -21,6 +21,36 @@ if ((prompt.includes('FAKE_MKT') || prompt.includes('FAKE_MKT2')) && process.env
   fs.writeFileSync(path.join(d, 'm.json'), prompt.includes('FAKE_MKT2') ? 'v2' : 'v1');
 }
 
+if (prompt.includes('FAKE_JSON_OK')) {
+  out({ type: 'result', sessionId: 'sess_fake', response: '{"verdict":"approve","findings":[]}', usage: { totalTokens: 5 } });
+  process.exit(0);
+}
+if (prompt.includes('FAKE_JSON_BAD')) {
+  out({ type: 'result', sessionId: 'sess_fake', response: 'this is not json', usage: { totalTokens: 5 } });
+  process.exit(0);
+}
+if (prompt.includes('FAKE_USAGE_OVER')) {
+  out({ type: 'assistant', message: { content: [{ type: 'text', text: 'working' }] }, usage: { totalTokens: 1500 } });
+  out({ type: 'assistant', message: { content: [{ type: 'text', text: 'more' }] }, usage: { totalTokens: 3000 } });
+  setInterval(() => {}, 1000);
+  await new Promise(() => {});
+}
+if (prompt.includes('FAKE_INT_SLOW')) {
+  const dir = process.env.ZCA_TERM_DIR || process.cwd();
+  process.on('SIGINT', () => {
+    fs.writeFileSync(path.join(dir, 'int-ran'), '1');
+    setTimeout(() => { fs.writeFileSync(path.join(dir, 'int-cleaned'), '1'); process.exit(0); }, 1500);
+  });
+  process.on('SIGTERM', () => {});
+  setInterval(() => {}, 1000);
+  await new Promise(() => {});
+}
+if (prompt.includes('FAKE_INT_IGNORE')) {
+  process.on('SIGINT', () => {});
+  process.on('SIGTERM', () => {});
+  setInterval(() => {}, 1000);
+  await new Promise(() => {});
+}
 if (prompt.includes('FAKE_OK')) {
   out({ type: 'result', sessionId: 'sess_fake', response: 'ok', usage: { totalTokens: 1 } });
   process.exit(0);

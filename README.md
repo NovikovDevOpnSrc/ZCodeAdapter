@@ -116,7 +116,19 @@ node bin/zcode-adapter.mjs mcp
 | `ZCODE_ADAPTER_MAX_CONCURRENT` | `2` (параллельных ZCode-задач; остальные queued). Storage/provider-конфиг у задач свои, лимит защищает от конкуренции за квоту тарифа и общие ресурсы рантайма — поднимайте осознанно |
 | `ZCODE_ADAPTER_RUN_WAIT_MS` | `25000` (ожидание MCP `*_run` до возврата running+job_id) |
 | `ZCODE_ADAPTER_TOOLSEARCH_MODE` | `native` (auto|native|local|off для воркеров ZCode) |
-| `ZCODE_ADAPTER_KILL_GRACE_MS` | `5000` — выдержка после SIGTERM перед SIGKILL при убийстве воркера (дедлайн/отмена). Допустимо конечное число 0–60000; иначе (NaN, отрицательное, >60000, мусор) — 5000. На Windows мягкой остановки нет: `taskkill /F` убивает сразу, выдержка не применяется |
+| `ZCODE_ADAPTER_KILL_GRACE_MS` | `5000` — выдержка между этапами остановки воркера (дедлайн/отмена), POSIX. Конечное число 0–60000; пустая/пробельная строка = «не задано» → 5000; явный `0` → 0; мусор/отрицательное/>60000 → 5000. На Windows мягкой остановки нет: `taskkill /F` убивает сразу, выдержка не применяется |
+| `ZCODE_ADAPTER_STOP_SIGNALS` | `sigterm,sigkill` — лестница сигналов остановки (POSIX, opt-in), напр. `sigint,sigterm,sigkill`. Каждый этап ждёт `KILL_GRACE_MS`; если процесс вышел — остальные не шлются. Реакция реальных рантаймов на SIGINT не проверена. На Windows не применяется |
+
+## Возможности делегирования
+Параметры `zcode_run`/`zcode_start`/`qwen_run`/`qwen_start` (и CLI `run`/`start`/`qwen-run`/`qwen-start`):
+- **`max_tokens`** (целое ≥ 1000) — лимит токенов контролирует адаптер: супервизор накапливает usage из событий воркера и при превышении останавливает его (статус `timeout`, `error: "token budget exceeded: used N, limit M"`, `tokens: N`). Нативного флага лимита нет ни у ZCode 0.18.4, ни у Qwen 0.30.6. У Qwen с `--output-format json` usage приходит только в конце, поэтому лимит срабатывает постфактум; у ZCode (stream-json) — по мере появления usage в событиях.
+- **`output_schema`** (JSON Schema: type, properties, required, items, enum) — структурный результат `structured_output`. Qwen: нативный `--json-schema`. ZCode: к промпту добавляется инструкция «ответь одним JSON по схеме», финальное сообщение валидирует адаптер. Несоответствие → `failed`, `error: "output does not match schema: <первая ошибка>"`; сырой ответ остаётся в логе на диске. Схема в промпте ZCode — это токены; в компактный результат кладётся только `structured_output`.
+- **`preset: review | adversarial_review`** — пресет ревью из `presets/<name>.md`, только чтение (ZCode `mode=plan`, Qwen `approval_mode=plan`; пишущий режим → ошибка). `prompt` вызывающего — область внимания. Объём: `base_ref` (ветка/коммит); по умолчанию — изменения рабочего дерева относительно HEAD, если их нет — ошибка с подсказкой передать `base_ref`. Воркер получает пути изменённых файлов, не содержимое. Результат через `output_schema` `{verdict: approve|request_changes, findings: [{severity: P0..P3, path, line, title, detail}]}`; `summary` — вердикт и число замечаний. `adversarial_review` ищет то, что пропускает обычное ревью (гонки, обработка ошибок, безопасность, пустые тесты).
+
+Пример ревью:
+```
+node bin/zcode-adapter.mjs run --preset review --base-ref main --cwd Z:\repo --prompt "обработка ошибок в src/api"
+```
 
 ## Проверка
 ```

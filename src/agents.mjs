@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { config, requireRuntime, zcodeProviderEnv } from './config.mjs';
 import { startJob, runSync, pollJob, cancelJob, listJobs, pruneJobs } from './jobs.mjs';
 import { initProviderConfig, adapterProviderConfigPath, parseModelSelection } from './init.mjs';
+import { buildPresetPrompt, schemaInstruction, validateMaxTokens, REVIEW_SCHEMA } from './features.mjs';
 
 export const ZCODE_MODES = ['plan', 'build', 'edit', 'yolo', 'guarded'];
 export const QWEN_MODES = ['plan', 'default', 'auto-edit', 'auto', 'yolo'];
@@ -39,10 +40,20 @@ export function zcodeSpec(opts) {
       console.error(`[zcode-adapter] provider auto-init skipped: ${err.message}`);
     }
   }
-  const prompt = resolvePrompt(opts);
   const cwd = resolveCwd(opts.cwd);
-  const mode = opts.mode || config.defaultMode;
+  let prompt = opts.preset ? (opts.prompt || (opts.prompt_file ? fs.readFileSync(opts.prompt_file, 'utf8') : '')) : resolvePrompt(opts);
+  let mode = opts.mode || config.defaultMode;
+  let outputSchema = opts.output_schema || null;
+  if (opts.preset) {
+    if (opts.mode && opts.mode !== 'plan') throw new Error('preset review is read-only: mode must be plan (or omitted)');
+    mode = 'plan';
+    const built = buildPresetPrompt(opts, cwd);
+    prompt = built.prompt;
+    outputSchema = outputSchema || REVIEW_SCHEMA;
+  }
   if (!ZCODE_MODES.includes(mode)) throw new Error(`mode must be one of ${ZCODE_MODES.join('|')}`);
+  if (outputSchema) prompt += schemaInstruction(outputSchema);
+  const maxTokens = validateMaxTokens(opts.max_tokens);
   const timeoutMs = resolveTimeout(opts.timeout_ms);
   const args = [
     requireRuntime(), '-p', prompt,
@@ -57,19 +68,30 @@ export function zcodeSpec(opts) {
   return {
     kind: 'zcode', cmd: config.nodeBin, args, cwd, env: zcodeProviderEnv(),
     timeoutMs, prompt, mode, model: opts.model || null, resume: opts.resume || null,
+    maxTokens, outputSchema, preset: opts.preset || null,
   };
 }
 
 export function qwenSpec(opts) {
-  const prompt = resolvePrompt(opts);
   const cwd = resolveCwd(opts.cwd);
-  const approvalMode = opts.approval_mode || config.defaultApprovalMode;
+  let prompt = opts.preset ? (opts.prompt || (opts.prompt_file ? fs.readFileSync(opts.prompt_file, 'utf8') : '')) : resolvePrompt(opts);
+  let approvalMode = opts.approval_mode || config.defaultApprovalMode;
+  let outputSchema = opts.output_schema || null;
+  if (opts.preset) {
+    if (opts.approval_mode && opts.approval_mode !== 'plan') throw new Error('preset review is read-only: approval_mode must be plan (or omitted)');
+    approvalMode = 'plan';
+    const built = buildPresetPrompt(opts, cwd);
+    prompt = built.prompt;
+    outputSchema = outputSchema || REVIEW_SCHEMA;
+  }
   if (!QWEN_MODES.includes(approvalMode)) throw new Error(`approval_mode must be one of ${QWEN_MODES.join('|')}`);
+  const maxTokens = validateMaxTokens(opts.max_tokens);
   const timeoutMs = resolveTimeout(opts.timeout_ms);
   const secs = Math.max(1, Math.round(timeoutMs / 1000));
   const args = ['--output-format', 'json', '--approval-mode', approvalMode, '--max-wall-time', `${secs}s`];
   if (opts.resume) args.push('--resume', opts.resume);
   if (opts.max_tool_calls != null) args.push('--max-tool-calls', String(opts.max_tool_calls));
+  if (outputSchema) args.push('--json-schema', JSON.stringify(outputSchema));
   const viaNode = Array.isArray(config.qwen.nodeArgs);
   return {
     kind: 'qwen',
@@ -79,7 +101,7 @@ export function qwenSpec(opts) {
     shell: viaNode ? false : config.qwen.shell,
     stdinText: prompt,
     timeoutMs: timeoutMs + 15000,
-    prompt, mode: approvalMode,
+    prompt, mode: approvalMode, maxTokens, outputSchema, preset: opts.preset || null,
   };
 }
 

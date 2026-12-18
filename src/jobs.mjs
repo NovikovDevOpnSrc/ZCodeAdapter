@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { config, jobsDir } from './config.mjs';
 import { parseZcodeEvents, parseQwenStdout, buildResult, snapshotGit, budgetErrorFromStderr, BLOCKED_HINT } from './extract.mjs';
 import { writeJobProviderConfig } from './init.mjs';
+import { extractJson, validateSchema } from './schema.mjs';
 
 const TERMINAL = new Set(['done', 'failed', 'timeout', 'cancelled', 'blocked']);
 const MAX_EVENT_BYTES = 10 * 1024 * 1024;
@@ -85,13 +86,17 @@ export function killTree(pid, { group = false, graceMs = killGraceDefault() } = 
     return !isAlive(pid);
   }
   const target = group ? -pid : pid;
-  try { process.kill(target, 'SIGTERM'); } catch { /* already gone */ }
-  const deadline = Date.now() + graceMs;
-  while (Date.now() < deadline && isAlive(pid)) sleepSync(50);
-  if (!isAlive(pid)) return true;
-  try { process.kill(target, 'SIGKILL'); } catch { /* already gone */ }
-  const killDeadline = Date.now() + 1000;
-  while (Date.now() < killDeadline && isAlive(pid)) sleepSync(50);
+  const ladder = (process.env.ZCODE_ADAPTER_STOP_SIGNALS || 'sigterm,sigkill')
+    .split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+  if (!ladder.length) ladder.push('SIGTERM', 'SIGKILL');
+  for (let idx = 0; idx < ladder.length; idx++) {
+    if (!isAlive(pid)) return true;
+    try { process.kill(target, ladder[idx]); } catch { /* already gone */ }
+    const wait = idx === ladder.length - 1 ? 1000 : graceMs;
+    const deadline = Date.now() + wait;
+    while (Date.now() < deadline && isAlive(pid)) sleepSync(50);
+    if (!isAlive(pid)) return true;
+  }
   return !isAlive(pid);
 }
 
@@ -409,11 +414,31 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts
       exitCode: job.exitCode ?? fresh.exitCode,
     });
     const parsed = parseOutput(fresh);
+    let structured = parsed.structuredOutput || null;
+    if (status === 'done' && fresh.outputSchema) {
+      if (fresh.kind === 'qwen' && structured) {
+        // native --json-schema: Qwen already validated structured_output
+      } else {
+        const obj = structured ?? extractJson(parsed.rawText);
+        const schemaErr = obj == null ? 'response is not valid JSON' : validateSchema(obj, fresh.outputSchema);
+        if (schemaErr) {
+          status = 'failed';
+          error = `output does not match schema: ${schemaErr}`;
+        } else {
+          structured = obj;
+        }
+      }
+    }
+    parsed.structuredOutput = structured;
     releaseSlot(fresh);
     fresh.status = status;
     fresh.endedAt = new Date().toISOString();
     fresh.sessionId = parsed.sessionId || fresh.sessionId || null;
     fresh.result = { ...buildResult({ job: fresh, parsed, status, error }), ...extra };
+    if (fresh.preset && structured && structured.verdict) {
+      const n = Array.isArray(structured.findings) ? structured.findings.length : 0;
+      fresh.result.summary = `${structured.verdict}: ${n} finding(s)`;
+    }
     seedStorageTemplate(fresh);
     writeMeta(fresh);
     Object.assign(job, fresh);
@@ -728,6 +753,7 @@ export function startJob(spec) {
   const {
     kind, cmd, args, cwd, env = {}, stdinText = null, shell = false,
     timeoutMs = config.defaultTimeoutMs, prompt = '', mode = null, model = null, resume = null, detach = false,
+    maxTokens = null, outputSchema = null, preset = null,
   } = spec;
   const id = `${kind}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
   const dir = jobDir(id);
@@ -761,6 +787,7 @@ export function startJob(spec) {
   }
   const meta = {
     id, kind, pid: null, supervisorPid: null, status: 'queued', cwd, mode, model, resume,
+    maxTokens, outputSchema, preset,
     prompt: metaPrompt, promptFile,
     dir, storageDir, startedAt: new Date().toISOString(),
     timeoutAt: Date.now() + timeoutMs,

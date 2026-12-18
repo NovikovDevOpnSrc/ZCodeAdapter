@@ -812,6 +812,72 @@ if (process.platform === 'linux') {
   fs.rmSync(termDir27, { recursive: true, force: true });
 }
 
+// 28. output_schema (C): valid JSON -> structured_output; invalid -> failed
+{
+  const { REVIEW_SCHEMA } = await import('../src/features.mjs');
+  const okJ = await delegateZcode({ prompt: 'FAKE_JSON_OK', mode: 'plan', timeout_ms: 15000, output_schema: REVIEW_SCHEMA });
+  check('28: schema ok done', okJ.status === 'done', okJ.status);
+  check('28: structured_output present', okJ.structured_output?.verdict === 'approve', JSON.stringify(okJ.structured_output));
+  const badJ = await delegateZcode({ prompt: 'FAKE_JSON_BAD', mode: 'plan', timeout_ms: 15000, output_schema: REVIEW_SCHEMA });
+  check('28: schema bad failed', badJ.status === 'failed', badJ.status);
+  check('28: schema error message', /output does not match schema/.test(badJ.error || ''), badJ.error);
+}
+
+// 29. review preset (D): read-only, changed files, structured verdict
+{
+  const repo29 = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-rev-'));
+  const g29 = (a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: repo29, encoding: 'utf8', windowsHide: true });
+  g29(['init', '-q']);
+  fs.writeFileSync(path.join(repo29, 'a.txt'), 'base\n');
+  g29(['add', '-A']); g29(['commit', '-qm', 'init']);
+  fs.writeFileSync(path.join(repo29, 'a.txt'), 'base\nchanged\n');
+  const rev = await delegateZcode({ preset: 'review', prompt: 'FAKE_JSON_OK', cwd: repo29, timeout_ms: 15000 });
+  check('29: review done', rev.status === 'done', rev.status);
+  check('29: review verdict summary', /approve: 0 finding/.test(rev.summary || ''), rev.summary);
+  check('29: review structured_output', rev.structured_output?.verdict === 'approve', JSON.stringify(rev.structured_output));
+  g29(['add', '-A']); g29(['commit', '-qm', 'change']);
+  let cleanErr = null;
+  try { await delegateZcode({ preset: 'review', cwd: repo29, base_ref: 'HEAD', timeout_ms: 15000 }); } catch (e) { cleanErr = e.message; }
+  check('29: clean range errors with hint', /base_ref/.test(cleanErr || ''), cleanErr);
+  let modeErr = null;
+  try { await delegateZcode({ preset: 'review', mode: 'yolo', cwd: repo29, timeout_ms: 15000 }); } catch (e) { modeErr = e.message; }
+  check('29: writing mode rejected', /read-only/.test(modeErr || ''), modeErr);
+  fs.rmSync(repo29, { recursive: true, force: true });
+}
+
+// 30. token budget (A): FAKE_USAGE_OVER exceeds max_tokens -> timeout
+{
+  const over = await delegateZcode({ prompt: 'FAKE_USAGE_OVER', mode: 'plan', timeout_ms: 15000, max_tokens: 2000 });
+  check('30: token budget timeout', over.status === 'timeout', over.status);
+  check('30: token budget message', /token budget exceeded: used 3000, limit 2000/.test(over.error || ''), over.error);
+  check('30: tokens reported', over.tokens === 3000, String(over.tokens));
+  const om = metaOf(over.job_id);
+  check('30: worker dead', !alivePid(om.pid), `pid=${om.pid}`);
+  let badBudget = null;
+  try { await delegateZcode({ prompt: 'FAKE_OK', max_tokens: 500, timeout_ms: 15000 }); } catch (e) { badBudget = e.message; }
+  check('30: max_tokens < 1000 rejected', />= 1000/.test(badBudget || ''), badBudget);
+}
+
+// 31. stop-signal ladder (B, linux): SIGINT cleanup, ignore -> dead
+if (process.platform === 'linux') {
+  process.env.ZCODE_ADAPTER_STOP_SIGNALS = 'sigint,sigterm,sigkill';
+  const termDir31 = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-int-'));
+  process.env.ZCA_TERM_DIR = termDir31;
+  const ij = startZcode({ prompt: 'FAKE_INT_SLOW', mode: 'plan', timeout_ms: 60000 });
+  await sleep(600);
+  const rc31 = cancelJob(ij.job_id);
+  await sleep(300);
+  check('31: sigint cleanup completed', rc31.status === 'cancelled' && fs.existsSync(path.join(termDir31, 'int-cleaned')), `${rc31.status} cleaned=${fs.existsSync(path.join(termDir31, 'int-cleaned'))}`);
+  const ii = startZcode({ prompt: 'FAKE_INT_IGNORE', mode: 'plan', timeout_ms: 60000 });
+  await sleep(600);
+  const rc31b = cancelJob(ii.job_id);
+  const m31b = metaOf(ii.job_id);
+  check('31: ignore-all signals dead', rc31b.status === 'cancelled' && !alivePid(m31b.pid), `${rc31b.status} pid=${m31b.pid}`);
+  delete process.env.ZCODE_ADAPTER_STOP_SIGNALS;
+  delete process.env.ZCA_TERM_DIR;
+  fs.rmSync(termDir31, { recursive: true, force: true });
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

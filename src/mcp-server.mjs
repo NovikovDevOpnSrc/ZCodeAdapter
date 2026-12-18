@@ -25,6 +25,10 @@ const delegateFields = {
   cwd: z.string().optional().describe('Workspace directory for the worker (shared repo). Default: the MCP server process cwd (the client project). Pass cwd explicitly for edit/yolo tasks.'),
   timeout_ms: z.number().int().min(1000).max(86400000).optional().describe('Supervisor deadline; default 600000 (10 min).'),
   resume: z.string().optional().describe('session_id from a previous result; continues that session with only the new delta.'),
+  max_tokens: z.number().int().min(1000).optional().describe('Adapter-enforced token budget (integer >= 1000). The supervisor accumulates usage from worker events and stops the worker when exceeded (status timeout, error "token budget exceeded: used N, limit M"). No runtime has a native token-limit flag; if usage is only reported at the end (Qwen --output-format json), the limit is enforced post-factum.'),
+  output_schema: z.record(z.any()).optional().describe('JSON Schema subset (type, properties, required, items, enum). Qwen uses native --json-schema; ZCode gets a "respond with one JSON" instruction and the adapter validates the final message. Mismatch -> status failed, error "output does not match schema: <first error>". Valid object returned as structured_output (the only structured data in the compact result).'),
+  preset: z.enum(['review', 'adversarial_review']).optional().describe('Read-only review preset built from presets/<name>.md; forces plan mode (writing mode -> error). prompt becomes the focus area. Result via output_schema {verdict, findings[]}; summary is verdict + finding count.'),
+  base_ref: z.string().optional().describe('Git branch/commit defining the review scope (used with preset). Default: working-tree changes vs HEAD; if clean -> error asking for base_ref. Worker receives changed file paths, not contents.'),
 };
 
 const RUN_WAIT_MS = Number(process.env.ZCODE_ADAPTER_RUN_WAIT_MS || 25000);
