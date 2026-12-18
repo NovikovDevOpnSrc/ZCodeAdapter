@@ -28,6 +28,6 @@ jobs:
         with:
           name: zca-diagnostics-${{ matrix.os }}-${{ matrix.node }}
           path: |
-            /tmp/zca-test-*
-            /tmp/zca-big-*
+            ${{ runner.temp }}/zca-test-*
+            ${{ runner.temp }}/zca-big-*
           if-no-files-found: ignore

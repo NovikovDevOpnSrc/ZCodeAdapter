@@ -45,6 +45,9 @@ function finish(status, error, extra = {}) {
   } catch (err) {
     console.error(String(err.message || err));
   }
+  if (meta.pid && isAlive(meta.pid)) {
+    killTree(meta.pid, { group: process.platform !== 'win32' });
+  }
   process.exit(0);
 }
 
@@ -74,7 +77,7 @@ function checkInner() {
   if (parsed.terminal) {
     if (!childExited && !m.exitedAt) {
       terminalSeenAt ??= Date.now();
-      if (Date.now() - terminalSeenAt < 500) return;
+      if (Date.now() - terminalSeenAt < 5000) return;
     }
     const { status, error } = terminalStatus(parsed);
     return finish(status, error);

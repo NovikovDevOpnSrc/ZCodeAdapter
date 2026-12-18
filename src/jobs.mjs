@@ -75,12 +75,10 @@ export function killTree(pid, { group = false } = {}) {
   }
   const target = group ? -pid : pid;
   try { process.kill(target, 'SIGTERM'); } catch { /* already gone */ }
-  let deadline = Date.now() + 5000;
-  while (Date.now() < deadline && isAlive(pid)) sleepSync(200);
+  const deadline = Date.now() + 500;
+  while (Date.now() < deadline && isAlive(pid)) sleepSync(50);
   if (!isAlive(pid)) return true;
   try { process.kill(target, 'SIGKILL'); } catch { /* already gone */ }
-  deadline = Date.now() + 2000;
-  while (Date.now() < deadline && isAlive(pid)) sleepSync(200);
   return !isAlive(pid);
 }
 
@@ -159,6 +157,11 @@ function tryAcquireSlot(meta) {
         try { fs.renameSync(stale, dir); } catch { /* someone else won */ }
         continue;
       }
+      const inside = readOwner(stale);
+      if (inside.owner && slotBusy(inside.owner)) {
+        try { fs.renameSync(stale, dir); } catch { /* owner revived — leave it */ }
+        continue;
+      }
       fs.rmSync(stale, { recursive: true, force: true });
       try {
         fs.mkdirSync(dir);
@@ -171,7 +174,10 @@ function tryAcquireSlot(meta) {
       pid: process.pid, workerPid: null, jobId: meta.id, createdAt: Date.now(),
     });
     if (!claimed) {
-      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+      const now = readOwner(dir);
+      if (!now.owner || now.owner.jobId === meta.id) {
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+      }
       continue;
     }
     return i;
@@ -210,7 +216,11 @@ function releaseSlot(meta) {
     try { stAfter = fs.statSync(priv); } catch { /* vanished */ }
     const inside = readOwner(priv);
     if (!stAfter || stAfter.ino !== stBefore.ino || !inside.owner || inside.owner.jobId !== meta.id) {
-      try { fs.renameSync(priv, dir); } catch { /* best-effort restore */ }
+      try {
+        fs.renameSync(priv, dir);
+      } catch {
+        try { fs.rmSync(priv, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+      }
       return;
     }
     fs.rmSync(priv, { recursive: true, force: true });
@@ -226,10 +236,19 @@ function acquireDecisionLock(job, waitMs = 3000) {
       try { fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid: process.pid })); } catch { /* best-effort */ }
       return { acquired: true, reentrant: false };
     } catch {
-      try {
-        const o = JSON.parse(fs.readFileSync(path.join(lock, 'owner.json'), 'utf8'));
-        if (o.pid === process.pid) return { acquired: true, reentrant: true };
-      } catch { /* unreadable */ }
+      let o = null;
+      try { o = JSON.parse(fs.readFileSync(path.join(lock, 'owner.json'), 'utf8')); } catch { /* unreadable */ }
+      if (o && o.pid === process.pid) return { acquired: true, reentrant: true };
+      if (o && !isAlive(o.pid)) {
+        const stale = `${lock}.stale-${crypto.randomBytes(4).toString('hex')}`;
+        try {
+          fs.renameSync(lock, stale);
+          fs.rmSync(stale, { recursive: true, force: true });
+          fs.mkdirSync(lock);
+          try { fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid: process.pid })); } catch { /* best-effort */ }
+          return { acquired: true, reentrant: false };
+        } catch { /* someone else won the race */ }
+      }
       if (Date.now() > deadline) return { acquired: false, reentrant: false };
       sleepSync(20);
     }
@@ -288,7 +307,7 @@ function capEventLog(meta) {
   } catch { /* keep full log on failure */ }
 }
 
-export function finalize(job, status, error, extra = {}) {
+export function finalize(job, status, error, extra = {}, lockWaitMs = 3000) {
   let fresh = fs.existsSync(path.join(job.dir, 'meta.json')) ? readMeta(job.id) : job;
   if (TERMINAL.has(fresh.status) && fresh.result) {
     Object.assign(job, fresh);
@@ -296,7 +315,7 @@ export function finalize(job, status, error, extra = {}) {
   }
   let lock = null;
   if (fresh.status === 'queued') {
-    lock = acquireDecisionLock(fresh);
+    lock = acquireDecisionLock(fresh, lockWaitMs);
     try {
       const again = readMeta(job.id);
       if (TERMINAL.has(again.status) && again.result) {
@@ -414,18 +433,19 @@ function trySpawnLocked(meta, { detach }) {
       locked = true;
     } catch {
       try {
-        const st = fs.statSync(spawnLock);
         const m = readMeta(meta.id);
-        const supDead = !m.supervisorPid || !isAlive(m.supervisorPid);
-        if (m.status === 'queued' && !m.pid && supDead && Date.now() - st.mtimeMs > 10000) {
-          const stale = `${spawnLock}.stale-${crypto.randomBytes(4).toString('hex')}`;
-          fs.renameSync(spawnLock, stale);
-          fs.rmSync(stale, { recursive: true, force: true });
-          fs.mkdirSync(spawnLock);
-          locked = true;
-        } else {
-          return false;
-        }
+        if (m.status !== 'queued' || m.pid) return false;
+        let owner = null;
+        try { owner = JSON.parse(fs.readFileSync(path.join(spawnLock, 'owner.json'), 'utf8')); } catch { /* no owner */ }
+        const stale = owner
+          ? !isAlive(owner.pid)
+          : Date.now() - fs.statSync(spawnLock).mtimeMs > 2000;
+        if (!stale) return false;
+        const aside = `${spawnLock}.stale-${crypto.randomBytes(4).toString('hex')}`;
+        fs.renameSync(spawnLock, aside);
+        fs.rmSync(aside, { recursive: true, force: true });
+        fs.mkdirSync(spawnLock);
+        locked = true;
       } catch {
         return false;
       }
@@ -656,26 +676,31 @@ export function startJob(spec) {
     spec: { cmd, args: effArgs, env: jobEnv, shell, stdinText: effStdin },
   };
   writeMeta(meta);
-  if (kind === 'zcode') {
-    meta.slot = tryAcquireSlot(meta);
-    if (meta.slot == null) {
-      return { job_id: id, status: 'queued', timeout_ms: timeoutMs };
-    }
-  }
-  if (path.isAbsolute(cmd) && !fs.existsSync(cmd)) {
-    const error = `worker binary not found: ${cmd}`;
-    releaseSlot(meta);
-    finalize(meta, 'failed', error);
-    return { job_id: id, status: 'failed', error };
-  }
+  const startLock = acquireDecisionLock(meta);
   try {
-    spawnChild(meta, { detach });
-  } catch (err) {
-    releaseSlot(meta);
-    finalize(meta, 'failed', String(err));
-    return { job_id: id, status: 'failed', error: String(err) };
+    if (kind === 'zcode') {
+      meta.slot = tryAcquireSlot(meta);
+      if (meta.slot == null) {
+        return { job_id: id, status: 'queued', timeout_ms: timeoutMs };
+      }
+    }
+    if (path.isAbsolute(cmd) && !fs.existsSync(cmd)) {
+      const error = `worker binary not found: ${cmd}`;
+      releaseSlot(meta);
+      finalize(meta, 'failed', error, {}, 0);
+      return { job_id: id, status: 'failed', error };
+    }
+    try {
+      spawnChild(meta, { detach });
+    } catch (err) {
+      releaseSlot(meta);
+      finalize(meta, 'failed', String(err), {}, 0);
+      return { job_id: id, status: 'failed', error: String(err) };
+    }
+    return { job_id: id, pid: meta.pid, supervisor_pid: meta.supervisorPid, status: meta.status, timeout_ms: timeoutMs };
+  } finally {
+    releaseDecisionLock(meta, startLock);
   }
-  return { job_id: id, pid: meta.pid, supervisor_pid: meta.supervisorPid, status: meta.status, timeout_ms: timeoutMs };
 }
 
 export function pollJob(id, { tail = 0 } = {}) {
@@ -711,6 +736,9 @@ export function pollJob(id, { tail = 0 } = {}) {
           const res = finalize(job, status, error);
           if (isAlive(job.supervisorPid)) {
             killTree(job.supervisorPid, { group: process.platform !== 'win32' });
+          }
+          if (job.pid && isAlive(job.pid)) {
+            killTree(job.pid, { group: process.platform !== 'win32' });
           }
           return withTail(res, job, tail);
         }
@@ -789,7 +817,7 @@ export function cancelJob(id) {
     } else if (fresh.pid) {
       confirmed = killTree(fresh.pid, { group: process.platform !== 'win32' });
     }
-    return finalize(fresh, 'cancelled', 'cancelled by caller', confirmed ? {} : { kill_confirmed: false });
+    return finalize(fresh, 'cancelled', 'cancelled by caller', confirmed ? {} : { kill_confirmed: false }, 0);
   } finally {
     releaseDecisionLock(job, lock);
   }
