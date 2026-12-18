@@ -67,7 +67,7 @@ function denialEntry(tool, input) {
 export function parseZcodeEvents(eventsPath) {
   const out = {
     sessionId: null, terminal: null, terminalError: null, tokens: null, eventCount: 0,
-    denials: [], projectionStatus: null,
+    denials: [], projectionStatus: null, rawText: null, structuredOutput: null,
   };
   if (!fs.existsSync(eventsPath)) return out;
   const requested = new Map();
@@ -79,7 +79,8 @@ export function parseZcodeEvents(eventsPath) {
     try { ev = JSON.parse(t); } catch { continue; }
     out.eventCount++;
     out.sessionId ||= findSessionId(ev);
-    out.tokens ??= findTokens(ev);
+    const tk = findTokens(ev);
+    if (tk != null) out.tokens = Math.max(out.tokens ?? 0, tk);
     const p = ev?.payload;
     if (ev?.type === 'permission.requested' && p) {
       requested.set(p.requestId, { tool: p.toolName, input: p.input });
@@ -92,6 +93,8 @@ export function parseZcodeEvents(eventsPath) {
       out.terminal = ev;
       out.terminalError = terminalErrorOf(ev);
       out.projectionStatus = ev.projection?.status ?? null;
+      out.rawText = pickText(ev);
+      if (ev.structured_output && typeof ev.structured_output === 'object') out.structuredOutput = ev.structured_output;
     }
   }
   return out;
@@ -105,7 +108,7 @@ function assistantText(ev) {
 }
 
 export function parseQwenStdout(stdoutPath) {
-  const out = { sessionId: null, terminal: null, terminalError: null, tokens: null, denials: [], projectionStatus: null };
+  const out = { sessionId: null, terminal: null, terminalError: null, tokens: null, denials: [], projectionStatus: null, rawText: null, structuredOutput: null };
   if (!fs.existsSync(stdoutPath)) return out;
   const raw = fs.readFileSync(stdoutPath, 'utf8').trim();
   if (!raw) return out;
@@ -123,7 +126,8 @@ export function parseQwenStdout(stdoutPath) {
   let lastAssistant = null;
   for (const ev of events) {
     out.sessionId ||= findSessionId(ev);
-    out.tokens ??= findTokens(ev);
+    const tk = findTokens(ev);
+    if (tk != null) out.tokens = Math.max(out.tokens ?? 0, tk);
     if (ev?.type === 'result') out.terminal = ev;
     if (ev?.type === 'assistant' && assistantText(ev)) lastAssistant = ev;
   }
@@ -132,6 +136,10 @@ export function parseQwenStdout(stdoutPath) {
   }
   if (!out.terminal && events.length === 1) out.terminal = events[0];
   out.terminalError = terminalErrorOf(out.terminal);
+  out.rawText = pickText(out.terminal) ?? (lastAssistant ? assistantText(lastAssistant) : null);
+  if (out.terminal?.structured_output && typeof out.terminal.structured_output === 'object') {
+    out.structuredOutput = out.terminal.structured_output;
+  }
   const pd = out.terminal?.permission_denials;
   if (Array.isArray(pd)) {
     for (const d of pd.slice(0, 10)) {
@@ -320,6 +328,7 @@ export function buildResult({ job, parsed, status, error }) {
     events_log: path.join(job.dir, job.kind === 'zcode' ? 'events.jsonl' : 'stdout.log'),
     stderr_log: path.join(job.dir, 'stderr.log'),
   };
+  if (parsed?.structuredOutput) result.structured_output = parsed.structuredOutput;
   if (parsed?.projectionStatus) result.projection_status = parsed.projectionStatus;
   if (parsed?.denials?.length) result.permission_denials = parsed.denials;
   if (status === 'blocked') result.error = truncate(error || BLOCKED_HINT, 500);

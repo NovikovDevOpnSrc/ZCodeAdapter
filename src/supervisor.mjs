@@ -90,6 +90,10 @@ function checkInner() {
   const parsed = m.kind === 'zcode'
     ? parseZcodeEvents(`${m.dir}/events.jsonl`)
     : parseQwenStdout(`${m.dir}/stdout.log`);
+  if (m.maxTokens && parsed.tokens != null && parsed.tokens > m.maxTokens) {
+    const confirmed = killTree(m.pid, { group: posix });
+    return finish('timeout', `token budget exceeded: used ${parsed.tokens}, limit ${m.maxTokens}`, confirmed ? {} : { kill_confirmed: false });
+  }
   if (parsed.terminal) {
     if (!childExited && !m.exitedAt) {
       terminalSeenAt ??= Date.now();
