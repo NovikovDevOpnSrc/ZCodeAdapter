@@ -132,9 +132,8 @@ function writeOwnerAtomic(dir, owner) {
 
 function slotBusy(owner) {
   if (owner.workerPid) return isAlive(owner.workerPid);
-  const age = Date.now() - (owner.createdAt || 0);
-  if (owner.pid && !isAlive(owner.pid) && age > 2000) return false;
-  return age < SLOT_GRACE_MS;
+  if (owner.pid && !isAlive(owner.pid)) return false;
+  return Date.now() - (owner.createdAt || 0) < SLOT_GRACE_MS;
 }
 
 function tryAcquireSlot(meta) {
@@ -827,7 +826,10 @@ function withTail(result, job, tail) {
 
 export function cancelJob(id) {
   const job = readMeta(id);
-  if (TERMINAL.has(job.status)) return job.result;
+  if (TERMINAL.has(job.status)) {
+    promoteNextQueued(job.kind);
+    return job.result;
+  }
   let lock = null;
   if (job.status === 'queued') lock = acquireDecisionLock(job);
   try {
@@ -845,6 +847,7 @@ export function cancelJob(id) {
     return finalize(fresh, 'cancelled', 'cancelled by caller', confirmed ? {} : { kill_confirmed: false }, 0);
   } finally {
     releaseDecisionLock(job, lock);
+    promoteNextQueued(job.kind);
   }
 }
 

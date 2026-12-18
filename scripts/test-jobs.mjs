@@ -480,7 +480,11 @@ while (stressDone + stressActive.size < 520 && Date.now() - stressStart < 300000
       continue;
     }
     const anyoneRunning = [...stressActive.keys()].some((oid) => oid !== id && metaOf(oid).status === 'running');
-    if (r.status === 'queued' && Date.now() - j.tStart > 3000 && !anyoneRunning) stressAnomalies.push(`QUEUED_IDLE ${id}`);
+    if (r.status === 'queued' && Date.now() - j.tStart > 3000 && !anyoneRunning) {
+      let ownerInfo = 'no-lock';
+      try { ownerInfo = fs.readFileSync(path.join(process.env.ZCODE_ADAPTER_STATE, 'locks', 'zcode-0', 'owner.json'), 'utf8'); } catch { /* absent */ }
+      stressAnomalies.push(`QUEUED_IDLE ${id} owner=${ownerInfo}`);
+    }
     if (r.status === 'running' && Date.now() - j.firstRunningAt > 8000) stressAnomalies.push(`RUNNING_LONG ${id}`);
   }
   if (stressAnomalies.length) break;
