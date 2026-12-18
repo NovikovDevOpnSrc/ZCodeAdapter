@@ -67,7 +67,9 @@ function sleepSync(ms) {
 }
 
 function killGraceDefault() {
-  const n = Number(process.env.ZCODE_ADAPTER_KILL_GRACE_MS);
+  const raw = process.env.ZCODE_ADAPTER_KILL_GRACE_MS;
+  if (raw == null || raw.trim() === '') return 5000;
+  const n = Number(raw);
   return Number.isFinite(n) && n >= 0 && n <= 60000 ? n : 5000;
 }
 
@@ -141,87 +143,130 @@ function slotBusy(owner) {
   return Date.now() - (owner.createdAt || 0) < SLOT_GRACE_MS;
 }
 
+// Per-slot guard mutex: serializes release/steal/claim/owner-read so a slot dir
+// cannot vanish or be substituted while another process reads or renames it.
+function acquireSlotGuard(kind, i, waitMs = 3000) {
+  const guard = path.join(locksDir(), `${kind}-${i}.guard`);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      fs.mkdirSync(guard);
+      try { fs.writeFileSync(path.join(guard, 'owner.json'), JSON.stringify({ pid: process.pid })); } catch { /* best-effort */ }
+      return true;
+    } catch {
+      let o = null;
+      try { o = JSON.parse(fs.readFileSync(path.join(guard, 'owner.json'), 'utf8')); } catch { /* unreadable */ }
+      if (o && o.pid === process.pid) return true;
+      if (o && !isAlive(o.pid)) {
+        try { fs.rmSync(guard, { recursive: true, force: true }); } catch { /* raced */ }
+        continue;
+      }
+      if (Date.now() > deadline) return false;
+      sleepSync(10);
+    }
+  }
+}
+
+function releaseSlotGuard(kind, i) {
+  const guard = path.join(locksDir(), `${kind}-${i}.guard`);
+  try {
+    const o = JSON.parse(fs.readFileSync(path.join(guard, 'owner.json'), 'utf8'));
+    if (o.pid === process.pid) fs.rmSync(guard, { recursive: true, force: true });
+  } catch { /* not ours or gone */ }
+}
+
+function withSlotGuard(kind, i, fn) {
+  if (!acquireSlotGuard(kind, i)) return undefined;
+  try { return fn(); } finally { releaseSlotGuard(kind, i); }
+}
+
 function tryAcquireSlot(meta) {
   const max = maxConcurrent(meta.kind);
   if (max === Infinity) return 0;
   for (let i = 0; i < max; i++) {
-    const dir = path.join(locksDir(), `${meta.kind}-${i}`);
-    slotDelay();
-    try {
-      fs.mkdirSync(dir);
-    } catch (e) {
-      if (e.code !== 'EEXIST') continue;
-      let stBefore;
-      try { stBefore = fs.statSync(dir); } catch { continue; }
-      const { owner } = readOwner(dir);
-      const busy = owner ? slotBusy(owner) : Date.now() - stBefore.mtimeMs < 2000;
-      if (busy) continue;
+    const got = withSlotGuard(meta.kind, i, () => {
+      const dir = path.join(locksDir(), `${meta.kind}-${i}`);
       slotDelay();
-      const stale = `${dir}.stale-${crypto.randomBytes(4).toString('hex')}`;
-      try {
-        fs.renameSync(dir, stale);
-      } catch {
-        continue;
-      }
-      let stAfter = null;
-      try { stAfter = fs.statSync(stale); } catch { /* vanished */ }
-      if (!stAfter || stAfter.ino !== stBefore.ino) {
-        try { fs.renameSync(stale, dir); } catch { /* someone else won */ }
-        continue;
-      }
-      const inside = readOwner(stale);
-      if (inside.owner && slotBusy(inside.owner)) {
-        try { fs.renameSync(stale, dir); } catch { /* owner revived — leave it */ }
-        continue;
-      }
-      fs.rmSync(stale, { recursive: true, force: true });
       try {
         fs.mkdirSync(dir);
-      } catch {
-        continue;
+      } catch (e) {
+        if (e.code !== 'EEXIST') return false;
+        let stBefore;
+        try { stBefore = fs.statSync(dir); } catch { return false; }
+        const { owner } = readOwner(dir);
+        const busy = owner ? slotBusy(owner) : Date.now() - stBefore.mtimeMs < 2000;
+        if (busy) return false;
+        slotDelay();
+        const stale = `${dir}.stale-${crypto.randomBytes(4).toString('hex')}`;
+        try {
+          fs.renameSync(dir, stale);
+        } catch {
+          return false;
+        }
+        let stAfter = null;
+        try { stAfter = fs.statSync(stale); } catch { /* vanished */ }
+        if (!stAfter || stAfter.ino !== stBefore.ino) {
+          try { fs.renameSync(stale, dir); } catch { /* someone else won */ }
+          return false;
+        }
+        const inside = readOwner(stale);
+        if (inside.owner && slotBusy(inside.owner)) {
+          try { fs.renameSync(stale, dir); } catch { /* owner revived — leave it */ }
+          return false;
+        }
+        fs.rmSync(stale, { recursive: true, force: true });
+        try {
+          fs.mkdirSync(dir);
+        } catch {
+          return false;
+        }
       }
-    }
-    slotDelay();
-    const claimed = writeOwnerAtomic(dir, {
-      pid: process.pid, workerPid: null, jobId: meta.id, createdAt: Date.now(),
+      slotDelay();
+      const claimed = writeOwnerAtomic(dir, {
+        pid: process.pid, workerPid: null, jobId: meta.id, createdAt: Date.now(),
+      });
+      if (!claimed) {
+        const now = readOwner(dir);
+        if (!now.owner || now.owner.jobId === meta.id) {
+          try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+        }
+        return false;
+      }
+      return true;
     });
-    if (!claimed) {
-      const now = readOwner(dir);
-      if (!now.owner || now.owner.jobId === meta.id) {
-        try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
-      }
-      continue;
-    }
-    return i;
+    if (got) return i;
   }
   return null;
 }
 
 export function updateSlotWorker(meta, workerPid) {
   if (meta.slot == null || maxConcurrent(meta.kind) === Infinity) return;
-  const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
-  try {
+  withSlotGuard(meta.kind, meta.slot, () => {
+    const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
     slotDelay();
     const { owner } = readOwner(dir);
     if (!owner || owner.jobId !== meta.id) return;
     owner.workerPid = workerPid;
     writeOwnerAtomic(dir, owner);
-  } catch { /* never throw from slot protocol */ }
+  });
 }
 
 export function supervisorOwnsSlot(meta) {
   if (meta.slot == null || maxConcurrent(meta.kind) === Infinity) return true;
-  const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
-  const { owner } = readOwner(dir);
-  if (!owner || owner.jobId !== meta.id) return false;
-  writeOwnerAtomic(dir, { ...owner, pid: process.pid });
-  return true;
+  const res = withSlotGuard(meta.kind, meta.slot, () => {
+    const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
+    const { owner } = readOwner(dir);
+    if (!owner || owner.jobId !== meta.id) return false;
+    writeOwnerAtomic(dir, { ...owner, pid: process.pid });
+    return true;
+  });
+  return res === undefined ? true : res;
 }
 
 function releaseSlot(meta) {
   if (meta.slot == null || maxConcurrent(meta.kind) === Infinity) return;
-  const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
-  try {
+  withSlotGuard(meta.kind, meta.slot, () => {
+    const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
     slotDelay();
     const { owner } = readOwner(dir);
     if (!owner || owner.jobId !== meta.id) return;
@@ -250,7 +295,7 @@ function releaseSlot(meta) {
       return;
     }
     fs.rmSync(priv, { recursive: true, force: true });
-  } catch { /* never throw from slot protocol */ }
+  });
 }
 
 function acquireDecisionLock(job, waitMs = 3000) {
@@ -460,11 +505,13 @@ export function spawnChild(meta, { detach }) {
   meta.status = 'running';
   writeMeta(meta);
   if (meta.slot != null && maxConcurrent(meta.kind) !== Infinity) {
-    const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
-    const { owner } = readOwner(dir);
-    if (owner && owner.jobId === meta.id) {
-      writeOwnerAtomic(dir, { ...owner, pid: sup.pid });
-    }
+    withSlotGuard(meta.kind, meta.slot, () => {
+      const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
+      const { owner } = readOwner(dir);
+      if (owner && owner.jobId === meta.id) {
+        writeOwnerAtomic(dir, { ...owner, pid: sup.pid });
+      }
+    });
   }
   return sup;
 }

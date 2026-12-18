@@ -481,6 +481,7 @@ if (process.platform === 'linux') {
 // 17c. slot protocol stress: MAX=1, 3 in flight, >=500 jobs, random slot delays
 const stressAnomalies = [];
 const stressActive = new Map();
+const stressDurations = [];
 let stressDone = 0;
 const stressStart = Date.now();
 while (stressDone + stressActive.size < 520 && Date.now() - stressStart < 600000) {
@@ -500,6 +501,7 @@ while (stressDone + stressActive.size < 520 && Date.now() - stressStart < 600000
     if (TERM.has(r.status)) {
       stressActive.delete(id);
       stressDone++;
+      stressDurations.push(Date.now() - j.tStart);
       if (r.status !== 'done') stressAnomalies.push(`WRONG_STATUS ${id} ${r.status}`);
       continue;
     }
@@ -518,6 +520,13 @@ for (const id of stressActive.keys()) { try { cancelJob(id); } catch { /* cleanu
 check('stress: no anomalies', stressAnomalies.length === 0, stressAnomalies.slice(0, 3).join('; '));
 check('stress: >=500 jobs done', stressDone >= 500, String(stressDone));
 check('stress: no slot dir left', !fs.existsSync(path.join(process.env.ZCODE_ADAPTER_STATE, 'locks', 'zcode-0')));
+{
+  const sorted = [...stressDurations].sort((a, b) => a - b);
+  const p95 = sorted[Math.floor(sorted.length * 0.95)] || 0;
+  const maxLife = sorted[sorted.length - 1] || 0;
+  check('stress: job lifetime p95 < 6s', p95 < 6000, `p95=${p95}ms`);
+  check('stress: job lifetime max < 10s', maxLife < 10000, `max=${maxLife}ms`);
+}
 
 // 17d. cancel queued job racing promotion: no worker may run after cancel
 let raceBad = 0;
@@ -743,6 +752,64 @@ if (process.platform === 'linux') {
   const own25 = JSON.parse(fs.readFileSync(path.join(lockDir25, 'owner.json'), 'utf8'));
   check('25: owner pid rewritten to supervisor', own25.pid === process.pid, String(own25.pid));
   fs.rmSync(lockDir25, { recursive: true, force: true });
+}
+
+// 26. cross-process overlap detector: MAX=1, two hammering processes, <=1 live worker (linux)
+if (process.platform === 'linux') {
+  const marker26 = 'FAKE_OK_overlap26';
+  const fakePath26 = path.join(root, 'scripts', 'fake-runtime.mjs');
+  const jobsUrl26 = pathToFileURL(path.join(root, 'src', 'jobs.mjs')).href;
+  const childCode = `
+    import fs from 'node:fs';
+    const J = await import(${JSON.stringify(jobsUrl26)});
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const TERM = new Set(['done','failed','timeout','cancelled','blocked']);
+    const end = Date.now() + 5000;
+    while (Date.now() < end) {
+      const r = J.startJob({ kind:'zcode', cmd:process.execPath, args:[${JSON.stringify(fakePath26)},'-p',${JSON.stringify(marker26)}], cwd:process.cwd(), env:{}, prompt:${JSON.stringify(marker26)}, mode:'plan', timeoutMs:15000, detach:true });
+      let s;
+      do { await sleep(15); s = J.pollJob(r.job_id); } while (!TERM.has(s.status) && Date.now() < end);
+      if (!TERM.has(s.status)) { try { J.cancelJob(r.job_id); } catch {} }
+    }
+  `;
+  const c26a = spawn(process.execPath, ['--input-type=module', '-e', childCode], { stdio: 'ignore', windowsHide: true });
+  const c26b = spawn(process.execPath, ['--input-type=module', '-e', childCode], { stdio: 'ignore', windowsHide: true });
+  const waitExit26 = (c) => new Promise((r) => { if (c.exitCode !== null || c.signalCode !== null) return r(); c.on('exit', r); });
+  const exited26 = Promise.all([waitExit26(c26a), waitExit26(c26b)]);
+  let maxWorkers = 0;
+  const sampleEnd = Date.now() + 5500;
+  while (Date.now() < sampleEnd) {
+    let n = 0;
+    for (const d of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(d)) continue;
+      try {
+        const cmd = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8');
+        if (!cmd.includes(marker26) || cmd.includes('--input-type=module')) continue;
+        const st = fs.readFileSync(`/proc/${d}/stat`, 'utf8');
+        const c = st.lastIndexOf(')');
+        if (st.slice(c + 2, c + 3) !== 'Z') n++;
+      } catch { /* raced */ }
+    }
+    if (n > maxWorkers) maxWorkers = n;
+    await sleep(20);
+  }
+  await exited26;
+  check('26: no slot overlap (<=1 live worker)', maxWorkers <= 1, `max=${maxWorkers}`);
+}
+
+// 27. whitespace KILL_GRACE_MS treated as unset → 5000 (linux)
+if (process.platform === 'linux') {
+  process.env.ZCODE_ADAPTER_KILL_GRACE_MS = '   ';
+  const termDir27 = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-term27-'));
+  process.env.ZCA_TERM_DIR = termDir27;
+  const gj27 = startZcode({ prompt: 'FAKE_TERM_SLOW', mode: 'plan', timeout_ms: 2000 });
+  const t27 = Date.now();
+  let m27;
+  do { await sleep(50); m27 = metaOf(gj27.job_id); } while (!TERM.has(m27.status) && Date.now() - t27 < 12000);
+  check('27: whitespace grace → cleanup completed', m27.status === 'timeout' && fs.existsSync(path.join(termDir27, 'cleaned')), `${m27.status} cleaned=${fs.existsSync(path.join(termDir27, 'cleaned'))}`);
+  delete process.env.ZCODE_ADAPTER_KILL_GRACE_MS;
+  delete process.env.ZCA_TERM_DIR;
+  fs.rmSync(termDir27, { recursive: true, force: true });
 }
 
 // 10. model$level parsing

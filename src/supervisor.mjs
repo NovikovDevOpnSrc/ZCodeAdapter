@@ -49,10 +49,12 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
   });
 }
 
-// Slot-ownership verification hook (optional). The strict gate is disabled:
-// under load the acquirer→supervisor ownership transfer races with slot steal,
-// failing healthy jobs. supervisorOwnsSlot() remains exported for callers/tests.
-supervisorOwnsSlot(meta);
+// Strict slot-ownership gate: safe now that a per-slot guard mutex serializes
+// release/steal/claim/transfer (no foreign-owner window during worker start).
+if (!supervisorOwnsSlot(meta)) {
+  finalize(meta, 'failed', 'slot ownership lost before worker start');
+  process.exit(1);
+}
 
 let child;
 let childExited = false;
