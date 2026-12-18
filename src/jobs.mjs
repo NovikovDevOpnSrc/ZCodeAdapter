@@ -54,8 +54,9 @@ export function isAlive(pid) {
       const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
       const close = st.lastIndexOf(')');
       if (st.slice(close + 2, close + 3) === 'Z') return false;
-    } catch {
-      return false;
+    } catch (e) {
+      if (e.code === 'ENOENT') return false;
+      return true;
     }
   }
   return true;
@@ -65,21 +66,25 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-export function killTree(pid, { group = false } = {}) {
+export function killTree(pid, { group = false, graceMs = Number(process.env.ZCODE_ADAPTER_KILL_GRACE_MS || 5000) } = {}) {
   if (!pid || !isAlive(pid)) return true;
   if (process.platform === 'win32') {
     for (let i = 0; i < 2; i++) {
       spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 15000 });
+      const deadline = Date.now() + 1000;
+      while (Date.now() < deadline && isAlive(pid)) sleepSync(50);
       if (!isAlive(pid)) return true;
     }
     return !isAlive(pid);
   }
   const target = group ? -pid : pid;
   try { process.kill(target, 'SIGTERM'); } catch { /* already gone */ }
-  const deadline = Date.now() + 500;
+  const deadline = Date.now() + graceMs;
   while (Date.now() < deadline && isAlive(pid)) sleepSync(50);
   if (!isAlive(pid)) return true;
   try { process.kill(target, 'SIGKILL'); } catch { /* already gone */ }
+  const killDeadline = Date.now() + 1000;
+  while (Date.now() < killDeadline && isAlive(pid)) sleepSync(50);
   return !isAlive(pid);
 }
 
@@ -322,7 +327,7 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000) {
     return fresh.result;
   }
   let lock = null;
-  if (fresh.status === 'queued') {
+  if (fresh.status === 'queued' || error === 'queue deadline exceeded') {
     lock = acquireDecisionLock(fresh, lockWaitMs);
     try {
       const again = readMeta(job.id);
@@ -330,6 +335,11 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000) {
         releaseDecisionLock(fresh, lock);
         Object.assign(job, again);
         return again.result;
+      }
+      if (again.status !== 'queued') {
+        releaseDecisionLock(fresh, lock);
+        Object.assign(job, again);
+        return { status: again.status, job_id: again.id, kind: again.kind, session_id: again.sessionId };
       }
       fresh = again;
     } catch { /* keep previously read meta */ }
@@ -750,7 +760,7 @@ export function pollJob(id, { tail = 0 } = {}) {
           const { status, error } = parsed.terminal ? terminalStatus(parsed) : exitOutcome(job);
           const res = finalize(job, status, error);
           if (isAlive(job.supervisorPid)) {
-            killTree(job.supervisorPid, { group: process.platform !== 'win32' });
+            killTree(job.supervisorPid, { group: process.platform !== 'win32', graceMs: 500 });
           }
           if (job.pid && isAlive(job.pid)) {
             killTree(job.pid, { group: process.platform !== 'win32' });
