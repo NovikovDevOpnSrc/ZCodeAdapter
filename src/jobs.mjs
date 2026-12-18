@@ -11,7 +11,8 @@ const TERMINAL = new Set(['done', 'failed', 'timeout', 'cancelled', 'blocked']);
 const MAX_EVENT_BYTES = 10 * 1024 * 1024;
 const KEEP_TAIL_BYTES = 1024 * 1024;
 const SLOT_GRACE_MS = 30000;
-const supervisorPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'supervisor.mjs');
+const supervisorPath = process.env.ZCODE_ADAPTER_SUPERVISOR_PATH
+  || path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'supervisor.mjs');
 
 function jobDir(id) {
   return path.join(jobsDir(), id);

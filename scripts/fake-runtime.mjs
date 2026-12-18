@@ -57,7 +57,20 @@ if (prompt.includes('FAKE_WRITE')) {
   out({ type: 'result', sessionId: 'sess_fake', response: 'written' });
   process.exit(0);
 }
-if (prompt.includes('FAKE_RESULT_HANG')) {
+if (prompt.includes('FAKE_TERM_SLOW')) {
+  const dir = process.env.ZCA_TERM_DIR || process.cwd();
+  process.on('SIGTERM', () => {
+    fs.writeFileSync(path.join(dir, 'handler-ran'), '1');
+    setTimeout(() => {
+      fs.writeFileSync(path.join(dir, 'cleaned'), '1');
+      process.exit(0);
+    }, 1500);
+  });
+  setInterval(() => {}, 1000);
+} else if (prompt.includes('FAKE_TERM_IGNORE')) {
+  process.on('SIGTERM', () => {});
+  setInterval(() => {}, 1000);
+} else if (prompt.includes('FAKE_RESULT_HANG')) {
   out({ type: 'result', sessionId: 'sess_fake', response: 'result without exit' });
   setInterval(() => {}, 1000);
 } else if (prompt.includes('FAKE_RESULT_SLOW')) {

@@ -479,7 +479,7 @@ while (stressDone + stressActive.size < 520 && Date.now() - stressStart < 300000
       if (r.status !== 'done') stressAnomalies.push(`WRONG_STATUS ${id} ${r.status}`);
       continue;
     }
-    const anyoneRunning = [...stressActive.values()].some((x) => x !== j && x.last === 'running');
+    const anyoneRunning = [...stressActive.keys()].some((oid) => oid !== id && metaOf(oid).status === 'running');
     if (r.status === 'queued' && Date.now() - j.tStart > 3000 && !anyoneRunning) stressAnomalies.push(`QUEUED_IDLE ${id}`);
     if (r.status === 'running' && Date.now() - j.firstRunningAt > 8000) stressAnomalies.push(`RUNNING_LONG ${id}`);
   }
@@ -563,8 +563,15 @@ do {
 const promoteMs = firstNonQueuedAt ? firstNonQueuedAt - t18 : Date.now() - t18;
 check('18b: promotion with stale lock <1s', p18.status === 'done' && promoteMs < 1000, `${p18.status} ${promoteMs}ms`);
 
-// 18c. stalled supervisor (env hook): takeover returns <=3s after result, both dead
-process.env.ZCODE_ADAPTER_TEST_SUP_STALL = '1';
+// 18c. stalled supervisor (test-only patched copy): takeover <=3s after result, both dead
+const supSrc = fs.readFileSync(path.join(root, 'src', 'supervisor.mjs'), 'utf8');
+const patchedSup = supSrc
+  .replace("child.on('exit', () => { childExited = true; });", "child.on('exit', () => { childExited = true; for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); });")
+  .replaceAll("'./jobs.mjs'", JSON.stringify(pathToFileURL(path.join(root, 'src', 'jobs.mjs')).href))
+  .replaceAll("'./extract.mjs'", JSON.stringify(pathToFileURL(path.join(root, 'src', 'extract.mjs')).href));
+const stallSupPath = path.join(process.env.ZCODE_ADAPTER_STATE, 'supervisor-stall.mjs');
+fs.writeFileSync(stallSupPath, patchedSup);
+process.env.ZCODE_ADAPTER_SUPERVISOR_PATH = stallSupPath;
 const t18c = Date.now();
 const stallJob = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 30000 });
 let stallRes;
@@ -576,7 +583,67 @@ check('18c: stalled supervisor takeover <=3s after result', stallRes.status === 
 await sleep(500);
 check('18c: supervisor dead', !alivePid(stallMeta.supervisorPid), `sup=${stallMeta.supervisorPid}`);
 check('18c: worker dead', !alivePid(stallMeta.pid), `pid=${stallMeta.pid}`);
-delete process.env.ZCODE_ADAPTER_TEST_SUP_STALL;
+delete process.env.ZCODE_ADAPTER_SUPERVISOR_PATH;
+
+// 19. killTree grace: worker cleanup on SIGTERM (linux-only)
+if (process.platform === 'linux') {
+  const termDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-term-'));
+  process.env.ZCA_TERM_DIR = termDir;
+  const clearTerm = () => {
+    for (const n of ['cleaned', 'handler-ran']) { try { fs.rmSync(path.join(termDir, n)); } catch { /* absent */ } }
+  };
+  const waitMeta = async (id, maxMs) => {
+    const t = Date.now();
+    let m;
+    do { await sleep(50); m = metaOf(id); } while (!TERM.has(m.status) && Date.now() - t < maxMs);
+    return m;
+  };
+  clearTerm();
+  const s19 = startZcode({ prompt: 'FAKE_TERM_SLOW', mode: 'plan', timeout_ms: 3000 });
+  const m19 = await waitMeta(s19.job_id, 12000);
+  check('19a: slow-cleanup deadline timeout', m19.status === 'timeout', m19.status);
+  check('19a: cleanup completed', fs.existsSync(path.join(termDir, 'cleaned')) && fs.existsSync(path.join(termDir, 'handler-ran')));
+  check('19a: kill_confirmed truthful', m19.result?.kill_confirmed !== false, String(m19.result?.kill_confirmed));
+  check('19a: worker dead', !alivePid(m19.pid), `pid=${m19.pid}`);
+  clearTerm();
+  const c19 = startZcode({ prompt: 'FAKE_TERM_SLOW', mode: 'plan', timeout_ms: 60000 });
+  await sleep(800);
+  const tc19 = Date.now();
+  const rc19 = cancelJob(c19.job_id);
+  const cms = Date.now() - tc19;
+  check('19b: slow-cleanup cancel', rc19.status === 'cancelled' && cms < 8000, `${rc19.status} ${cms}ms`);
+  check('19b: cleanup completed', fs.existsSync(path.join(termDir, 'cleaned')));
+  check('19b: kill_confirmed truthful', rc19.kill_confirmed !== false, String(rc19.kill_confirmed));
+  clearTerm();
+  const i19 = startZcode({ prompt: 'FAKE_TERM_IGNORE', mode: 'plan', timeout_ms: 2000 });
+  const ti19 = Date.now();
+  const mi19 = await waitMeta(i19.job_id, 12000);
+  const ims = Date.now() - ti19;
+  check('19c: ignore-SIGTERM deadline', mi19.status === 'timeout' && ims <= 2000 + 5000 + 1500, `${mi19.status} ${ims}ms`);
+  check('19c: kill_confirmed truthful', mi19.result?.kill_confirmed !== false, String(mi19.result?.kill_confirmed));
+  check('19c: worker dead', !alivePid(mi19.pid), `pid=${mi19.pid}`);
+  delete process.env.ZCA_TERM_DIR;
+  fs.rmSync(termDir, { recursive: true, force: true });
+}
+
+// 20. queue-deadline finalize must not overwrite a promoted (running) job
+const { finalize } = await import('../src/jobs.mjs');
+const blk20 = startZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 60000 });
+await sleep(500);
+const q20 = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 60000 });
+const m20 = metaOf(q20.job_id);
+m20.status = 'running';
+m20.pid = process.pid;
+m20.supervisorPid = process.pid;
+m20.timeoutAt = Date.now() + 60000;
+fs.writeFileSync(path.join(jobsDir(), q20.job_id, 'meta.json'), JSON.stringify(m20, null, 2));
+const r20 = finalize(metaOf(q20.job_id), 'timeout', 'queue deadline exceeded');
+const after20 = metaOf(q20.job_id);
+check('20: promoted job not finalized as timeout', after20.status === 'running' && r20.status !== 'timeout', `${after20.status}/${r20.status}`);
+after20.status = 'cancelled';
+after20.result = { status: 'cancelled' };
+fs.writeFileSync(path.join(jobsDir(), q20.job_id, 'meta.json'), JSON.stringify(after20, null, 2));
+cancelJob(blk20.job_id);
 
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
