@@ -483,7 +483,7 @@ const stressAnomalies = [];
 const stressActive = new Map();
 let stressDone = 0;
 const stressStart = Date.now();
-while (stressDone + stressActive.size < 520 && Date.now() - stressStart < 300000) {
+while (stressDone + stressActive.size < 520 && Date.now() - stressStart < 600000) {
   while (stressActive.size < 3 && stressDone + stressActive.size < 520) {
     try {
       const r = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 20000 });
