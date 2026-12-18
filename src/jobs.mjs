@@ -428,6 +428,13 @@ export function spawnChild(meta, { detach }) {
   meta.supervisorStartedAt = new Date().toISOString();
   meta.status = 'running';
   writeMeta(meta);
+  if (meta.slot != null && maxConcurrent(meta.kind) !== Infinity) {
+    const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
+    const { owner } = readOwner(dir);
+    if (owner && owner.jobId === meta.id) {
+      writeOwnerAtomic(dir, { ...owner, pid: sup.pid });
+    }
+  }
   return sup;
 }
 
