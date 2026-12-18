@@ -126,7 +126,9 @@ function writeOwnerAtomic(dir, owner) {
 
 function slotBusy(owner) {
   if (owner.workerPid) return isAlive(owner.workerPid);
-  return Date.now() - (owner.createdAt || 0) < SLOT_GRACE_MS;
+  const age = Date.now() - (owner.createdAt || 0);
+  if (owner.pid && !isAlive(owner.pid) && age > 2000) return false;
+  return age < SLOT_GRACE_MS;
 }
 
 function tryAcquireSlot(meta) {
@@ -207,15 +209,20 @@ function releaseSlot(meta) {
     let stBefore;
     try { stBefore = fs.statSync(dir); } catch { return; }
     const priv = `${dir}.release-${crypto.randomBytes(4).toString('hex')}`;
-    try {
-      fs.renameSync(dir, priv);
-    } catch {
-      return;
+    let renamed = false;
+    for (let attempt = 0; attempt < 2 && !renamed; attempt++) {
+      try {
+        fs.renameSync(dir, priv);
+        renamed = true;
+      } catch {
+        sleepSync(10);
+      }
     }
+    if (!renamed) return;
     let stAfter = null;
     try { stAfter = fs.statSync(priv); } catch { /* vanished */ }
     const inside = readOwner(priv);
-    if (!stAfter || stAfter.ino !== stBefore.ino || !inside.owner || inside.owner.jobId !== meta.id) {
+    if (!stAfter || stAfter.ino !== stBefore.ino || (inside.owner && inside.owner.jobId !== meta.id)) {
       try {
         fs.renameSync(priv, dir);
       } catch {
