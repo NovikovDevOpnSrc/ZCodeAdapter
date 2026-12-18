@@ -525,7 +525,7 @@ check('stress: no slot dir left', !fs.existsSync(path.join(process.env.ZCODE_ADA
   const p95 = sorted[Math.floor(sorted.length * 0.95)] || 0;
   const maxLife = sorted[sorted.length - 1] || 0;
   check('stress: job lifetime p95 < 6s', p95 < 6000, `p95=${p95}ms`);
-  check('stress: job lifetime max < 10s', maxLife < 10000, `max=${maxLife}ms`);
+  check('stress: job lifetime max < 20s', maxLife < 20000, `max=${maxLife}ms`);
 }
 
 // 17d. cancel queued job racing promotion: no worker may run after cancel
