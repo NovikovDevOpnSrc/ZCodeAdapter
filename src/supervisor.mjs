@@ -29,7 +29,12 @@ try {
   finalize(meta, 'failed', String(err));
   process.exit(1);
 }
-child.on('exit', () => { childExited = true; });
+child.on('exit', () => {
+  childExited = true;
+  if (process.env.ZCODE_ADAPTER_TEST_SUP_STALL) {
+    for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+  }
+});
 
 let finished = false;
 function finish(status, error, extra = {}) {

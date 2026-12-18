@@ -13,7 +13,6 @@ process.env.ZCODE_ADAPTER_TEST_SLOT_DELAY = '1';
 
 const { delegateZcode, startZcode, pollJob, cancelJob, pruneJobs } = await import('../src/agents.mjs');
 const { jobsDir } = await import('../src/config.mjs');
-const { killTree } = await import('../src/jobs.mjs');
 const TERM = new Set(['done', 'failed', 'timeout', 'cancelled', 'blocked']);
 function alivePid(pid) {
   if (!pid) return false;
@@ -506,12 +505,78 @@ for (let i = 0; i < 40; i++) {
 }
 check('cancel/promotion race: no live workers after cancel', raceBad === 0, `${raceBad}/40`);
 
-// 17e. supervisor finalizes from terminal record even without exit event
-const rhang = startZcode({ prompt: 'FAKE_RESULT_HANG', mode: 'plan', timeout_ms: 20000 });
-await sleep(2500);
-const rhangMeta = metaOf(rhang.job_id);
-check('supervisor finalizes result without exit (no polls)', rhangMeta.status === 'done', rhangMeta.status);
-if (rhangMeta.pid) killTree(rhangMeta.pid, { group: process.platform !== 'win32' });
+// 17e. result-without-exit: done AND worker+supervisor dead (test kills nothing)
+for (const mode of ['nopoll', 'poll']) {
+  const t0 = Date.now();
+  const rhang = startZcode({ prompt: 'FAKE_RESULT_HANG', mode: 'plan', timeout_ms: 30000 });
+  let rhangMeta;
+  if (mode === 'nopoll') {
+    while (Date.now() - t0 < 9000) {
+      rhangMeta = metaOf(rhang.job_id);
+      if (TERM.has(rhangMeta.status)) break;
+      await sleep(50);
+    }
+  } else {
+    let r;
+    do { await sleep(100); r = pollJob(rhang.job_id); } while (!TERM.has(r.status) && Date.now() - t0 < 9000);
+    rhangMeta = metaOf(rhang.job_id);
+  }
+  const resultMtime17 = fs.statSync(path.join(jobsDir(), rhang.job_id, 'events.jsonl')).mtimeMs;
+  const dt = Date.now() - resultMtime17;
+  check(`17e/${mode}: done within grace+1s of result`, rhangMeta.status === 'done' && dt <= 6000, `${rhangMeta.status} ${Math.round(dt)}ms`);
+  await sleep(1000);
+  check(`17e/${mode}: worker dead`, !alivePid(rhangMeta.pid), `pid=${rhangMeta.pid}`);
+  check(`17e/${mode}: supervisor dead`, !alivePid(rhangMeta.supervisorPid), `sup=${rhangMeta.supervisorPid}`);
+}
+
+// 18a. result then exit after 900ms → exit_code captured
+const slowExit = await delegateZcode({ prompt: 'FAKE_RESULT_SLOW', mode: 'plan', timeout_ms: 20000 });
+check('18a: slow exit done', slowExit.status === 'done', slowExit.status);
+check('18a: exit_code 0', slowExit.exit_code === 0, String(slowExit.exit_code));
+
+// 18b. stale decision lock (dead owner): cancel <1s, promotion <1s
+const DEAD_PID = 999999;
+const blk18 = startZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 60000 });
+await sleep(800);
+const b18 = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 60000 });
+const b18Lock = path.join(jobsDir(), b18.job_id, 'spawn.lock');
+fs.mkdirSync(b18Lock, { recursive: true });
+fs.writeFileSync(path.join(b18Lock, 'owner.json'), JSON.stringify({ pid: DEAD_PID }));
+let t18 = Date.now();
+const c18 = cancelJob(b18.job_id);
+const cancelMs = Date.now() - t18;
+check('18b: cancel with stale lock <1s', c18.status === 'cancelled' && cancelMs < 1000, `${c18.status} ${cancelMs}ms`);
+check('18b: stale lock removed', !fs.existsSync(b18Lock));
+const e18 = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 30000 });
+const e18Lock = path.join(jobsDir(), e18.job_id, 'spawn.lock');
+fs.mkdirSync(e18Lock, { recursive: true });
+fs.writeFileSync(path.join(e18Lock, 'owner.json'), JSON.stringify({ pid: DEAD_PID }));
+t18 = Date.now();
+cancelJob(blk18.job_id);
+let p18;
+let firstNonQueuedAt = null;
+do {
+  await sleep(50);
+  p18 = pollJob(e18.job_id);
+  if (!firstNonQueuedAt && p18.status !== 'queued') firstNonQueuedAt = Date.now();
+} while (!TERM.has(p18.status) && Date.now() - t18 < 15000);
+const promoteMs = firstNonQueuedAt ? firstNonQueuedAt - t18 : Date.now() - t18;
+check('18b: promotion with stale lock <1s', p18.status === 'done' && promoteMs < 1000, `${p18.status} ${promoteMs}ms`);
+
+// 18c. stalled supervisor (env hook): takeover returns <=3s after result, both dead
+process.env.ZCODE_ADAPTER_TEST_SUP_STALL = '1';
+const t18c = Date.now();
+const stallJob = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 30000 });
+let stallRes;
+do { await sleep(100); stallRes = pollJob(stallJob.job_id); } while (!TERM.has(stallRes.status) && Date.now() - t18c < 15000);
+const stallMeta = metaOf(stallJob.job_id);
+const resultMtime = fs.statSync(path.join(jobsDir(), stallJob.job_id, 'events.jsonl')).mtimeMs;
+const takeoverMs = Date.now() - resultMtime;
+check('18c: stalled supervisor takeover <=3s after result', stallRes.status === 'done' && takeoverMs <= 3000, `${stallRes.status} ${Math.round(takeoverMs)}ms`);
+await sleep(500);
+check('18c: supervisor dead', !alivePid(stallMeta.supervisorPid), `sup=${stallMeta.supervisorPid}`);
+check('18c: worker dead', !alivePid(stallMeta.pid), `pid=${stallMeta.pid}`);
+delete process.env.ZCODE_ADAPTER_TEST_SUP_STALL;
 
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
