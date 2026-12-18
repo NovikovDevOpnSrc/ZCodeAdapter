@@ -116,6 +116,7 @@ node bin/zcode-adapter.mjs mcp
 | `ZCODE_ADAPTER_MAX_CONCURRENT` | `2` (параллельных ZCode-задач; остальные queued). Storage/provider-конфиг у задач свои, лимит защищает от конкуренции за квоту тарифа и общие ресурсы рантайма — поднимайте осознанно |
 | `ZCODE_ADAPTER_RUN_WAIT_MS` | `25000` (ожидание MCP `*_run` до возврата running+job_id) |
 | `ZCODE_ADAPTER_TOOLSEARCH_MODE` | `native` (auto|native|local|off для воркеров ZCode) |
+| `ZCODE_ADAPTER_KILL_GRACE_MS` | `5000` — выдержка после SIGTERM перед SIGKILL при убийстве воркера (дедлайн/отмена). Допустимо конечное число 0–60000; иначе (NaN, отрицательное, >60000, мусор) — 5000. На Windows мягкой остановки нет: `taskkill /F` убивает сразу, выдержка не применяется |
 
 ## Проверка
 ```
