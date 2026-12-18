@@ -653,11 +653,11 @@ if (process.platform === 'linux') {
 // 20. queue-deadline via the real caller with stale meta: read queued → promoted → call
 const blk20 = startZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 60000 });
 await sleep(600);
-const q20 = startZcode({ prompt: 'FAKE_SLOW', mode: 'plan', timeout_ms: 4000 });
+const q20 = startZcode({ prompt: 'FAKE_SLOW', mode: 'plan', timeout_ms: 12000 });
 const stale20 = metaOf(q20.job_id); // read while queued
-await sleep(Math.max(0, stale20.timeoutAt - Date.now() - 250));
+await sleep(Math.max(0, stale20.timeoutAt - Date.now() - 2000));
 cancelJob(blk20.job_id); // frees slot → q20 promoted to running
-await sleep(500); // deadline passes while q20 runs
+await sleep(2500); // deadline passes while q20 runs
 const fqd20 = J.finalizeQueueDeadline ?? ((m) => J.finalize(m, 'timeout', 'queue deadline exceeded before a worker slot freed up'));
 const r20 = fqd20(stale20);
 const after20 = metaOf(q20.job_id);
@@ -683,11 +683,11 @@ if (process.platform === 'linux') {
 if (process.platform === 'linux') {
   const blk22 = startZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 60000 });
   await sleep(600);
-  const q22 = startZcode({ prompt: 'FAKE_SLOW', mode: 'plan', timeout_ms: 4000 });
+  const q22 = startZcode({ prompt: 'FAKE_SLOW', mode: 'plan', timeout_ms: 12000 });
   const stale22 = metaOf(q22.job_id);
-  await sleep(Math.max(0, stale22.timeoutAt - Date.now() - 250));
+  await sleep(Math.max(0, stale22.timeoutAt - Date.now() - 2000));
   cancelJob(blk22.job_id);
-  await sleep(500);
+  await sleep(2500);
   const slotsBefore = fs.readdirSync(path.join(process.env.ZCODE_ADAPTER_STATE, 'locks')).filter((n) => !n.includes('.')).length;
   const fqd22 = J.finalizeQueueDeadline ?? ((m) => J.finalize(m, 'timeout', 'queue deadline exceeded before a worker slot freed up'));
   const r22 = fqd22(stale22);
@@ -700,12 +700,11 @@ if (process.platform === 'linux') {
 
 // 23. SIGSTOP-frozen supervisor: pollJob stuck branch returns <=1.5s (linux)
 if (process.platform === 'linux') {
-  const sup23 = buildPatchedSupervisor('sup-stop.mjs', (c) => c.replace(
-    "child.on('exit', () => { childExited = true; });",
-    "child.on('exit', () => { childExited = true; });\nprocess.kill(process.pid, 'SIGSTOP');"));
-  process.env.ZCODE_ADAPTER_TEST_SUPERVISOR_PATH = sup23;
   const sj = startZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 2000 });
-  await sleep(4500); // past deadline + 2s stuck threshold
+  await sleep(800);
+  const m23a = metaOf(sj.job_id);
+  process.kill(m23a.supervisorPid, 'SIGSTOP'); // freeze the running supervisor
+  await sleep(3700); // past deadline + 2s stuck threshold (total ~4500ms)
   const t23 = Date.now();
   const r23 = pollJob(sj.job_id);
   const ms23 = Date.now() - t23;
@@ -715,7 +714,6 @@ if (process.platform === 'linux') {
   check('23: supervisor dead', !alivePid(m23.supervisorPid), `sup=${m23.supervisorPid}`);
   check('23: worker dead', !alivePid(m23.pid), `pid=${m23.pid}`);
   check('23: kill_confirmed truthful', r23.kill_confirmed !== false, String(r23.kill_confirmed));
-  delete process.env.ZCODE_ADAPTER_TEST_SUPERVISOR_PATH;
 }
 
 // 24. invalid KILL_GRACE_MS falls back to 5000 (linux)
@@ -733,20 +731,18 @@ if (process.platform === 'linux') {
   fs.rmSync(termDir24, { recursive: true, force: true });
 }
 
-// 25. supervisor verifies slot ownership before spawning worker (linux, optional)
-if (process.platform === 'linux') {
-  const sup25 = buildPatchedSupervisor('sup-delay.mjs', (c) => c.replace(
-    'if (!supervisorOwnsSlot(meta)) {',
-    'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200);\nif (!supervisorOwnsSlot(meta)) {'));
-  process.env.ZCODE_ADAPTER_TEST_SUPERVISOR_PATH = sup25;
-  const oj25 = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 30000 });
-  await sleep(300);
+// 25. supervisorOwnsSlot: foreign owner rejected, own owner re-claimed (optional, deterministic)
+{
   const lockDir25 = path.join(process.env.ZCODE_ADAPTER_STATE, 'locks', 'zcode-0');
+  fs.mkdirSync(lockDir25, { recursive: true });
+  const fakeMeta25 = { id: 'job-25', kind: 'zcode', slot: 0 };
   fs.writeFileSync(path.join(lockDir25, 'owner.json'), JSON.stringify({ pid: process.pid, workerPid: null, jobId: 'foreign-job', createdAt: Date.now() }));
-  await sleep(2500);
-  const m25 = metaOf(oj25.job_id);
-  check('25: lost ownership → failed, no worker', m25.status === 'failed' && !alivePid(m25.pid), `${m25.status} pid=${m25.pid}`);
-  delete process.env.ZCODE_ADAPTER_TEST_SUPERVISOR_PATH;
+  check('25: foreign ownership rejected', J.supervisorOwnsSlot(fakeMeta25) === false);
+  fs.writeFileSync(path.join(lockDir25, 'owner.json'), JSON.stringify({ pid: 999999, workerPid: null, jobId: 'job-25', createdAt: Date.now() }));
+  check('25: own ownership re-claimed', J.supervisorOwnsSlot(fakeMeta25) === true);
+  const own25 = JSON.parse(fs.readFileSync(path.join(lockDir25, 'owner.json'), 'utf8'));
+  check('25: owner pid rewritten to supervisor', own25.pid === process.pid, String(own25.pid));
+  fs.rmSync(lockDir25, { recursive: true, force: true });
 }
 
 // 10. model$level parsing

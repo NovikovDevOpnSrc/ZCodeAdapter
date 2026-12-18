@@ -66,7 +66,12 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-export function killTree(pid, { group = false, graceMs = Number(process.env.ZCODE_ADAPTER_KILL_GRACE_MS || 5000) } = {}) {
+function killGraceDefault() {
+  const n = Number(process.env.ZCODE_ADAPTER_KILL_GRACE_MS);
+  return Number.isFinite(n) && n >= 0 && n <= 60000 ? n : 5000;
+}
+
+export function killTree(pid, { group = false, graceMs = killGraceDefault() } = {}) {
   if (!pid || !isAlive(pid)) return true;
   if (process.platform === 'win32') {
     for (let i = 0; i < 2; i++) {
@@ -204,6 +209,15 @@ export function updateSlotWorker(meta, workerPid) {
   } catch { /* never throw from slot protocol */ }
 }
 
+export function supervisorOwnsSlot(meta) {
+  if (meta.slot == null || maxConcurrent(meta.kind) === Infinity) return true;
+  const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
+  const { owner } = readOwner(dir);
+  if (!owner || owner.jobId !== meta.id) return false;
+  writeOwnerAtomic(dir, { ...owner, pid: process.pid });
+  return true;
+}
+
 function releaseSlot(meta) {
   if (meta.slot == null || maxConcurrent(meta.kind) === Infinity) return;
   const dir = path.join(locksDir(), `${meta.kind}-${meta.slot}`);
@@ -319,14 +333,14 @@ function capEventLog(meta) {
   } catch { /* keep full log on failure */ }
 }
 
-export function finalize(job, status, error, extra = {}, lockWaitMs = 3000) {
+export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts = {}) {
   let fresh = fs.existsSync(path.join(job.dir, 'meta.json')) ? readMeta(job.id) : job;
   if (TERMINAL.has(fresh.status) && fresh.result) {
     Object.assign(job, fresh);
     return fresh.result;
   }
   let lock = null;
-  if (fresh.status === 'queued' || error === 'queue deadline exceeded') {
+  if (fresh.status === 'queued' || opts.onlyIfQueued) {
     lock = acquireDecisionLock(fresh, lockWaitMs);
     try {
       const again = readMeta(job.id);
@@ -358,11 +372,15 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000) {
     seedStorageTemplate(fresh);
     writeMeta(fresh);
     Object.assign(job, fresh);
-    promoteNextQueued(fresh.kind);
+    try { promoteNextQueued(fresh.kind); } catch (e) { console.error(`promoteNextQueued: ${e?.message || e}`); }
     return fresh.result;
   } finally {
     releaseDecisionLock(fresh, lock);
   }
+}
+
+export function finalizeQueueDeadline(job) {
+  return finalize(job, 'timeout', 'queue deadline exceeded before a worker slot freed up', {}, 3000, { onlyIfQueued: true });
 }
 
 function spawnWorker(meta) {
@@ -512,7 +530,7 @@ export function promoteNextQueued(kind) {
   queued.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
   for (const m of queued) {
     if (Date.now() > m.timeoutAt) {
-      finalize(m, 'timeout', 'queue deadline exceeded before a worker slot freed up');
+      finalizeQueueDeadline(m);
       continue;
     }
     if (trySpawnLocked(m, { detach: true })) return m.id;
@@ -737,7 +755,7 @@ export function pollJob(id, { tail = 0 } = {}) {
   }
   if (job.status === 'queued') {
     if (Date.now() > job.timeoutAt) {
-      return withTail(finalize(job, 'timeout', 'queue deadline exceeded before a worker slot freed up'), job, tail);
+      return withTail(finalizeQueueDeadline(job), job, tail);
     }
     if (!trySpawnLocked(job, { detach: true })) {
       return withTail({
@@ -779,8 +797,10 @@ export function pollJob(id, { tail = 0 } = {}) {
         supervised: true,
       }, job, tail);
     }
-    killTree(job.supervisorPid, { group: process.platform !== 'win32' });
-    if (job.pid) killTree(job.pid, { group: process.platform !== 'win32' });
+    killTree(job.supervisorPid, { group: process.platform !== 'win32', graceMs: 500 });
+    const afterSup = readMeta(id);
+    const workerPid = afterSup.pid || job.pid;
+    if (workerPid) killTree(workerPid, { group: process.platform !== 'win32' });
     const status = neverStarted ? 'failed' : 'timeout';
     const error = neverStarted ? 'supervisor failed to start worker' : `exceeded ${job.timeoutMs} ms deadline (supervisor unresponsive)`;
     return withTail(finalize(job, status, error), job, tail);
@@ -830,7 +850,7 @@ function withTail(result, job, tail) {
 export function cancelJob(id) {
   const job = readMeta(id);
   if (TERMINAL.has(job.status)) {
-    promoteNextQueued(job.kind);
+    try { promoteNextQueued(job.kind); } catch (e) { console.error(`promoteNextQueued: ${e?.message || e}`); }
     return job.result;
   }
   let lock = null;
@@ -839,18 +859,21 @@ export function cancelJob(id) {
     const fresh = readMeta(id);
     if (TERMINAL.has(fresh.status) && fresh.result) return fresh.result;
     let confirmed = true;
+    const posix = process.platform !== 'win32';
     if (fresh.supervisorPid && isAlive(fresh.supervisorPid)) {
-      confirmed = killTree(fresh.supervisorPid, { group: process.platform !== 'win32' });
-      if (fresh.pid && isAlive(fresh.pid)) {
-        confirmed = killTree(fresh.pid, { group: process.platform !== 'win32' }) && confirmed;
+      confirmed = killTree(fresh.supervisorPid, { group: posix });
+      const after = readMeta(id);
+      const workerPid = after.pid || fresh.pid;
+      if (workerPid && isAlive(workerPid)) {
+        confirmed = killTree(workerPid, { group: posix }) && confirmed;
       }
     } else if (fresh.pid) {
-      confirmed = killTree(fresh.pid, { group: process.platform !== 'win32' });
+      confirmed = killTree(fresh.pid, { group: posix });
     }
     return finalize(fresh, 'cancelled', 'cancelled by caller', confirmed ? {} : { kill_confirmed: false }, 0);
   } finally {
     releaseDecisionLock(job, lock);
-    promoteNextQueued(job.kind);
+    try { promoteNextQueued(job.kind); } catch (e) { console.error(`promoteNextQueued: ${e?.message || e}`); }
   }
 }
 
