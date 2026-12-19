@@ -83,10 +83,11 @@ export function buildPresetPrompt(opts, cwd) {
   const fileList = files.map((f) => `- ${f}`).join('\n') + (truncated ? `\n… (${all.length - MAX_REVIEW_FILES} more files truncated)` : '');
   // prompt has priority over prompt_file when both are given.
   let scopeText = opts.prompt;
-  if (scopeText == null || scopeText === '') {
+  if (scopeText == null || !/\S/.test(scopeText)) {
     if (opts.prompt_file) {
       if (!fs.existsSync(opts.prompt_file)) throw new Error(`prompt_file not found: ${opts.prompt_file}`);
-      scopeText = fs.readFileSync(opts.prompt_file, 'utf8');
+      try { scopeText = fs.readFileSync(opts.prompt_file, 'utf8'); }
+      catch (e) { throw new Error(`prompt_file not readable: ${opts.prompt_file} (${e.code || e.message})`); }
     }
   }
   const scope = (scopeText && scopeText.trim()) || '(no extra focus; review the whole change)';

@@ -19,7 +19,8 @@ export const QWEN_MODES = ['plan', 'default', 'auto-edit', 'auto', 'yolo'];
 export function resolvePrompt({ prompt, prompt_file }) {
   if (prompt_file) {
     if (!fs.existsSync(prompt_file)) throw new Error(`prompt_file not found: ${prompt_file}`);
-    return fs.readFileSync(prompt_file, 'utf8');
+    try { return fs.readFileSync(prompt_file, 'utf8'); }
+    catch (e) { throw new Error(`prompt_file not readable: ${prompt_file} (${e.code || e.message})`); }
   }
   if (typeof prompt === 'string' && prompt.trim()) return prompt;
   throw new Error('Either prompt or prompt_file is required');

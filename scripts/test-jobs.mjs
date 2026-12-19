@@ -1011,6 +1011,14 @@ if (process.platform === 'linux') {
   let missErr = null;
   try { F.buildPresetPrompt({ preset: 'review', prompt_file: path.join(repo37, 'nope.txt') }, repo37); } catch (e) { missErr = e.message; }
   check('37: missing prompt_file friendly error', /prompt_file not found:/.test(missErr || ''), missErr);
+  const b37ws = F.buildPresetPrompt({ preset: 'review', prompt: '   ', prompt_file: pf37 }, repo37);
+  check('37: whitespace prompt does not suppress prompt_file', b37ws.prompt.includes('FOCUS-MARKER-7Q'));
+  let dirErr = null;
+  try { F.buildPresetPrompt({ preset: 'review', prompt_file: repo37 }, repo37); } catch (e) { dirErr = e.message; }
+  check('37: directory prompt_file friendly error', /prompt_file not readable: .*\(EISDIR\)/.test(dirErr || ''), dirErr);
+  let dirErr2 = null;
+  try { await delegateZcode({ prompt_file: repo37, timeout_ms: 15000 }); } catch (e) { dirErr2 = e.message; }
+  check('37: directory prompt_file friendly error (no preset)', /prompt_file not readable:/.test(dirErr2 || ''), dirErr2);
   fs.rmSync(repo37, { recursive: true, force: true });
 }
 
