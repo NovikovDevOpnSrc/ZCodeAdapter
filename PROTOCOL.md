@@ -29,17 +29,23 @@
 
 ```json
 {
-  "status": "done|failed|timeout|cancelled",
+  "status": "done|failed|timeout|cancelled|blocked",
   "job_id": "zcode-…",
   "summary": "≤2000 символов",
   "session_id": "sess_…",
   "changed_files": ["…"],
+  "overlap_jobs": 0,
   "diffstat": "+42 -7",
   "tokens": 12345,
+  "usage": { "source": "zcode.result", "observed": "final", "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0, "model_requests": 1 },
+  "structured_output": { },
+  "structured_output_path": "путь к полному объекту, если сокращён",
   "events_log": "путь к NDJSON-логу",
   "stderr_log": "путь к stderr-логу"
 }
 ```
+Новые поля (`usage`, `overlap_jobs`, `structured_output_path`, `warnings`)
+добавлены обратно совместимо: старые потребители result.v1 их игнорируют.
 
 `changed_files`/`diffstat` — разница рабочего дерева `cwd` между снимком до
 задачи и после, по ВСЕМ файлам, а не доказательство правок именно этого воркера.
