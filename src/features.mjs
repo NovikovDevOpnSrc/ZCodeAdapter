@@ -26,17 +26,42 @@ export const REVIEW_SCHEMA = {
   },
 };
 
+const MAX_REVIEW_FILES = 200;
+
 function gitOut(cwd, args) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 15000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 15000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (e) {
+    const stderr = (e.stderr || '').toString().trim();
+    throw new Error(`git ${args.join(' ')} failed: ${stderr || e.message}`);
+  }
+}
+
+function parsePorcelainZ(raw) {
+  const files = [];
+  const parts = raw.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const e = parts[i];
+    if (!e) continue;
+    const xy = e.slice(0, 2);
+    const p = e.slice(3);
+    if (xy[0] === 'R' || xy[0] === 'C') i++; // skip rename/copy source path
+    if (p) files.push(p);
+  }
+  return files;
 }
 
 export function changedFiles(cwd, baseRef) {
   let files;
-  if (baseRef) {
-    files = gitOut(cwd, ['diff', '--name-only', baseRef]).split('\n').map((s) => s.trim()).filter(Boolean);
+  if (baseRef != null && baseRef !== '') {
+    if (String(baseRef).startsWith('-')) {
+      throw new Error(`base_ref must not start with '-' (got ${JSON.stringify(baseRef)}); pass a branch or commit`);
+    }
+    const sha = gitOut(cwd, ['rev-parse', '--verify', '--end-of-options', `${baseRef}^{commit}`]).trim();
+    files = gitOut(cwd, ['diff', '--name-only', sha]).split('\n').map((s) => s.trim()).filter(Boolean);
   } else {
-    const raw = gitOut(cwd, ['status', '--porcelain']);
-    files = raw.split('\n').map((l) => l.slice(3).trim()).filter(Boolean);
+    const raw = gitOut(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+    files = parsePorcelainZ(raw);
   }
   if (!files.length) {
     throw new Error('no changes to review: working tree is clean relative to HEAD; pass base_ref (branch or commit) to review a committed range');
