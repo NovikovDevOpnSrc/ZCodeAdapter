@@ -74,6 +74,29 @@ function killGraceDefault() {
   return Number.isFinite(n) && n >= 0 && n <= 60000 ? n : 5000;
 }
 
+const ALLOWED_STOP_SIGNALS = ['sigint', 'sigterm', 'sigkill'];
+
+export function validateStopSignals() {
+  const raw = process.env.ZCODE_ADAPTER_STOP_SIGNALS;
+  if (raw == null || raw.trim() === '') return;
+  for (const name of raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)) {
+    if (!ALLOWED_STOP_SIGNALS.includes(name)) {
+      const msg = `ZCODE_ADAPTER_STOP_SIGNALS: unknown signal '${name}' (allowed: ${ALLOWED_STOP_SIGNALS.join(',')})`;
+      console.error(msg);
+      throw new Error(msg);
+    }
+  }
+}
+
+function stopSignalLadder() {
+  validateStopSignals();
+  const names = (process.env.ZCODE_ADAPTER_STOP_SIGNALS || 'sigterm,sigkill')
+    .split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+  if (!names.length) names.push('SIGTERM');
+  if (!names.includes('SIGKILL')) names.push('SIGKILL');
+  return names;
+}
+
 export function killTree(pid, { group = false, graceMs = killGraceDefault() } = {}) {
   if (!pid || !isAlive(pid)) return true;
   if (process.platform === 'win32') {
@@ -86,13 +109,11 @@ export function killTree(pid, { group = false, graceMs = killGraceDefault() } = 
     return !isAlive(pid);
   }
   const target = group ? -pid : pid;
-  const ladder = (process.env.ZCODE_ADAPTER_STOP_SIGNALS || 'sigterm,sigkill')
-    .split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
-  if (!ladder.length) ladder.push('SIGTERM', 'SIGKILL');
+  const ladder = stopSignalLadder();
   for (let idx = 0; idx < ladder.length; idx++) {
     if (!isAlive(pid)) return true;
     try { process.kill(target, ladder[idx]); } catch { /* already gone */ }
-    const wait = idx === ladder.length - 1 ? 1000 : graceMs;
+    const wait = ladder[idx] === 'SIGKILL' ? 1000 : graceMs;
     const deadline = Date.now() + wait;
     while (Date.now() < deadline && isAlive(pid)) sleepSync(50);
     if (!isAlive(pid)) return true;

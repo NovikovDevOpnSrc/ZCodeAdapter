@@ -7,6 +7,9 @@ import {
   pollJob, cancelJob, listJobs, pruneJobs,
 } from './agents.mjs';
 import { runDoctor } from './doctor.mjs';
+import { validateStopSignals } from './jobs.mjs';
+
+validateStopSignals();
 
 const server = new McpServer(
   { name: 'zcode-adapter', version: '0.1.0' },

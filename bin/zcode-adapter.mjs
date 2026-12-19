@@ -6,6 +6,9 @@ import {
 } from '../src/agents.mjs';
 import { initProviderConfig } from '../src/init.mjs';
 import { runDoctor } from '../src/doctor.mjs';
+import { validateStopSignals } from '../src/jobs.mjs';
+
+validateStopSignals();
 
 function parseDuration(s) {
   const m = /^(\d+(?:\.\d+)?)([smhd]?)$/.exec(String(s).trim());
