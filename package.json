@@ -13,7 +13,8 @@
     "doctor": "node bin/zcode-adapter.mjs doctor",
     "smoke:mcp": "node scripts/smoke-mcp.mjs",
     "smoke:jobs": "node scripts/smoke-jobs.mjs",
-    "smoke:board": "node scripts/smoke-board.mjs"
+    "smoke:board": "node scripts/smoke-board.mjs",
+    "measure:schema": "node scripts/measure-schema.mjs"
   },
   "engines": {
     "node": ">=22.19"

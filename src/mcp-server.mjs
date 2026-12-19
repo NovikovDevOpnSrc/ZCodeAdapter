@@ -23,15 +23,15 @@ const server = new McpServer(
 );
 
 const delegateFields = {
-  prompt: z.string().optional().describe('Self-contained task brief: goal, scope paths, constraints, done-when. Reference files by path, do not inline contents.'),
+  prompt: z.string().optional().describe('Task brief: goal, scope paths, constraints, done-when. Reference files by path, not contents.'),
   prompt_file: z.string().optional().describe('Path to a brief file; used instead of prompt.'),
-  cwd: z.string().optional().describe('Workspace directory for the worker (shared repo). Default: the MCP server process cwd (the client project). Pass cwd explicitly for edit/yolo tasks.'),
+  cwd: z.string().optional().describe('Worker workspace (shared repo). Default: server process cwd. Pass explicitly for edit/yolo.'),
   timeout_ms: z.number().int().min(1000).max(86400000).optional().describe('Supervisor deadline; default 600000 (10 min).'),
-  resume: z.string().optional().describe('session_id from a previous result; continues that session with only the new delta.'),
-  max_tokens: z.number().int().min(1000).optional().describe('Adapter-enforced token budget (integer >= 1000). The supervisor accumulates usage from worker events and stops the worker when exceeded (status timeout, error "token budget exceeded: used N, limit M"). No runtime has a native token-limit flag; if usage is only reported at the end (Qwen --output-format json), the limit is enforced post-factum.'),
-  output_schema: z.record(z.any()).optional().describe('JSON Schema subset (type, properties, required, items, enum). Qwen uses native --json-schema; ZCode gets a "respond with one JSON" instruction and the adapter validates the final message. Mismatch -> status failed, error "output does not match schema: <first error>". Valid object returned as structured_output (the only structured data in the compact result).'),
-  preset: z.enum(['review', 'adversarial_review']).optional().describe('Read-only review preset built from presets/<name>.md; forces plan mode (writing mode -> error). prompt becomes the focus area. Result via output_schema {verdict, findings[]}; summary is verdict + finding count.'),
-  base_ref: z.string().optional().describe('Git branch/commit defining the review scope (used with preset). Default: working-tree changes vs HEAD; if clean -> error asking for base_ref. Worker receives changed file paths, not contents.'),
+  resume: z.string().optional().describe('session_id from a previous result; continues that session with the new delta.'),
+  max_tokens: z.number().int().min(1000).optional().describe('Adapter-enforced token budget (>=1000); worker stopped when exceeded. Details: README.'),
+  output_schema: z.record(z.any()).optional().describe('JSON Schema subset (type/properties/required/items/enum) for structured_output. Details: README.'),
+  preset: z.enum(['review', 'adversarial_review']).optional().describe('Read-only review preset (forces plan): review | adversarial_review. Details: README.'),
+  base_ref: z.string().optional().describe('Git branch/commit for review scope (with preset). Default: working tree vs HEAD.'),
 };
 
 const RUN_WAIT_MS = Number(process.env.ZCODE_ADAPTER_RUN_WAIT_MS || 25000);
@@ -67,20 +67,20 @@ function wrapDelegate(fn) {
   };
 }
 
-const modelField = z.string().optional().describe('Per-task model override: providerId/modelId[$reasoningLevel], e.g. account:zai-individual-coding-plan/GLM-5.3-Flash$low (cheap research) or …/GLM-5.4$high (complex edits). Without $level the cheapest available level is used. Default: adapter configured model.');
+const modelField = z.string().optional().describe('Per-task model: providerId/modelId[$level], e.g. …/GLM-5.3-Flash$low. Default: adapter model.');
 
 server.registerTool('zcode_run', {
-  description: 'Delegate a subtask to ZCode (GLM) and wait up to the wait budget (ZCODE_ADAPTER_RUN_WAIT_MS, default 25000 ms — below the 30 s ZCode MCP call timeout). If still running, returns status:running + job_id: continue with job_poll. Client abort cancels the job. For long/parallel work prefer zcode_start + job_poll. ZCode tasks share worker slots (queue).',
+  description: 'Delegate to ZCode (GLM), wait ≤25 s (ZCODE_ADAPTER_RUN_WAIT_MS); then status:running + job_id for job_poll. Abort cancels. Slots queue excess tasks. Prefer zcode_start for long work.',
   inputSchema: {
     ...delegateFields,
-    mode: z.enum(ZCODE_MODES).optional().describe('Permission mode. Headless reality: plan (read-only) and yolo (full, default) work; edit allows file edits but denies shell; build/guarded deny permission-gated tools → status blocked.'),
+    mode: z.enum(ZCODE_MODES).optional().describe('plan read-only; yolo full access (default); edit file edits, no shell; build/guarded blocked.'),
     model: modelField,
     attach: z.array(z.string()).optional().describe('Local file paths to attach to the prompt.'),
   },
 }, wrapDelegate(delegateZcode));
 
 server.registerTool('zcode_start', {
-  description: 'Start an async ZCode (GLM) subtask; returns job_id immediately (status running or queued when the worker slot is busy). Poll with job_poll, stop with job_cancel.',
+  description: 'Start an async ZCode (GLM) task; returns job_id (running or queued). Poll with job_poll, stop with job_cancel.',
   inputSchema: {
     ...delegateFields,
     mode: z.enum(ZCODE_MODES).optional(),
@@ -90,16 +90,16 @@ server.registerTool('zcode_start', {
 }, wrapDelegate(startZcode));
 
 server.registerTool('qwen_run', {
-  description: 'Delegate a subtask to Qwen Code and wait up to the wait budget (default 25000 ms); if still running returns status:running + job_id for job_poll. Client abort cancels the job. Reverse direction (e.g. ZCode orchestrates Qwen).',
+  description: 'Delegate to Qwen Code, wait ≤25 s; then status:running + job_id for job_poll. Abort cancels. Reverse direction.',
   inputSchema: {
     ...delegateFields,
-    approval_mode: z.enum(QWEN_MODES).optional().describe('Qwen approval mode; default auto. Use plan for read-only research.'),
+    approval_mode: z.enum(QWEN_MODES).optional().describe('Qwen approval mode; default auto; plan for read-only.'),
     max_tool_calls: z.number().int().min(0).optional().describe('Native Qwen tool-call budget.'),
   },
 }, wrapDelegate(delegateQwen));
 
 server.registerTool('qwen_start', {
-  description: 'Start an async Qwen Code subtask; returns job_id immediately. Poll with job_poll.',
+  description: 'Start an async Qwen Code task; returns job_id. Poll with job_poll.',
   inputSchema: {
     ...delegateFields,
     approval_mode: z.enum(QWEN_MODES).optional(),
