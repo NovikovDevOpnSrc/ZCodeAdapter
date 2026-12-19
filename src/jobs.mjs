@@ -78,20 +78,21 @@ const ALLOWED_STOP_SIGNALS = ['sigint', 'sigterm', 'sigkill'];
 
 export function validateStopSignals() {
   const raw = process.env.ZCODE_ADAPTER_STOP_SIGNALS;
-  if (raw == null || raw.trim() === '') return;
+  if (raw == null || raw.trim() === '') return [];
+  const bad = [];
   for (const name of raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)) {
     if (!ALLOWED_STOP_SIGNALS.includes(name)) {
-      const msg = `ZCODE_ADAPTER_STOP_SIGNALS: unknown signal '${name}' (allowed: ${ALLOWED_STOP_SIGNALS.join(',')})`;
-      console.error(msg);
-      throw new Error(msg);
+      console.error(`ZCODE_ADAPTER_STOP_SIGNALS: unknown signal '${name}' (allowed: ${ALLOWED_STOP_SIGNALS.join(',')}); falling back to default ladder sigterm,sigkill`);
+      bad.push(name);
     }
   }
+  return bad;
 }
 
 function stopSignalLadder() {
-  validateStopSignals();
-  const names = (process.env.ZCODE_ADAPTER_STOP_SIGNALS || 'sigterm,sigkill')
-    .split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+  const bad = validateStopSignals();
+  const raw = bad.length ? 'sigterm,sigkill' : (process.env.ZCODE_ADAPTER_STOP_SIGNALS || 'sigterm,sigkill');
+  const names = raw.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
   if (!names.length) names.push('SIGTERM');
   if (!names.includes('SIGKILL')) names.push('SIGKILL');
   return names;

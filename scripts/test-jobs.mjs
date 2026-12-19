@@ -962,7 +962,7 @@ if (process.platform === 'linux') {
   check('35: 3 stages grace=500 single timeline <1.5s', e35.res.status === 'cancelled' && e35.dead && e35.ms < 1500, `${e35.res.status} ${e35.ms}ms`);
   delete process.env.ZCODE_ADAPTER_KILL_GRACE_MS;
   const d35 = await runLadder('sigfoo,sigterm,sigkill', 'FAKE_INT_IGNORE');
-  check('35: unknown signal rejected', /unknown signal 'sigfoo'/.test(d35.res.error || ''), d35.res.error);
+  check('35: unknown signal warns + default ladder kills', d35.res.status === 'cancelled' && d35.dead, `${d35.res.status} dead=${d35.dead}`);
   const m35 = metaOf(d35.jobId);
   if (m35.pid && alivePid(m35.pid)) { try { process.kill(m35.pid, 'SIGKILL'); } catch {} }
   delete process.env.ZCODE_ADAPTER_STOP_SIGNALS;

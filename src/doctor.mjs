@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { config, adapterCredentialsPath, adapterCredentialSecretPath, jobsDir } from './config.mjs';
 import { adapterProviderConfigPath } from './init.mjs';
+import { validateStopSignals } from './jobs.mjs';
 
 const TESTED_RUNTIME = '0.18.4';
 
@@ -137,6 +138,10 @@ export function runDoctor() {
   } else {
     add('qwen_mcp', 'warn', 'qwen mcp list failed');
   }
+
+  const badSignals = validateStopSignals();
+  if (badSignals.length) add('stop_signals', 'warn', `ZCODE_ADAPTER_STOP_SIGNALS has unknown signals (${badSignals.join(',')}); default ladder sigterm,sigkill is used`);
+  else add('stop_signals', 'ok', process.env.ZCODE_ADAPTER_STOP_SIGNALS || 'sigterm,sigkill (default)');
 
   const ok = !checks.some((c) => c.status === 'fail');
   return { ok, checks };
