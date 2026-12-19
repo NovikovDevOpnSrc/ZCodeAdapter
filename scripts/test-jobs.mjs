@@ -1200,6 +1200,32 @@ if (process.platform === 'linux') {
   } finally { config.qwen = savedQwen44; }
 }
 
+// 45. completed worker with denials → done + denials + warnings; stopped → blocked (issue #2)
+{
+  const d45 = await delegateZcode({ prompt: 'FAKE_DENY_DONE', mode: 'build', timeout_ms: 15000 });
+  check('45: zcode completed with deny → done', d45.status === 'done', d45.status + ' ' + (d45.error || ''));
+  check('45: denials kept', d45.permission_denials?.[0]?.tool === 'Write', JSON.stringify(d45.permission_denials));
+  check('45: warnings mention denials', Array.isArray(d45.warnings) && /denied/.test(d45.warnings[0] || ''), JSON.stringify(d45.warnings));
+  check('45: summary kept', d45.summary === 'finished despite denial', d45.summary);
+  const t45a = J.terminalStatus({ terminal: {}, terminalError: null, denials: [{ tool: 'Write', input: 'x' }], projectionStatus: null, rawText: '' });
+  check('45: empty answer with denials stays blocked', t45a.status === 'blocked', t45a.status);
+  const t45b = J.terminalStatus({ terminal: {}, terminalError: null, denials: [{ tool: 'Write', input: 'x' }], projectionStatus: 'waiting', rawText: 'answer' });
+  check('45: waiting projection with denials stays blocked', t45b.status === 'blocked', t45b.status);
+  const { config } = await import('../src/config.mjs');
+  const savedQwen45 = config.qwen;
+  config.qwen = { bin: process.execPath, nodeArgs: [path.join(root, 'scripts', 'fake-qwen.mjs')], shell: false };
+  try {
+    const q45 = await delegateQwen({ prompt: 'FAKE_QWEN_DONE_DENY', approval_mode: 'plan', output_schema: { type: 'object', properties: { verdict: { type: 'string' } }, required: ['verdict'] }, timeout_ms: 20000 });
+    check('45: qwen completed with denials → done', q45.status === 'done', q45.status + ' ' + (q45.error || ''));
+    check('45: qwen structured_output built', q45.structured_output?.verdict === 'approve', JSON.stringify(q45.structured_output));
+    check('45: qwen denials kept', q45.permission_denials?.length === 2, JSON.stringify(q45.permission_denials));
+    check('45: qwen warnings mention tools', Array.isArray(q45.warnings) && /read_file/.test(q45.warnings[0] || ''), JSON.stringify(q45.warnings));
+  } finally { config.qwen = savedQwen45; }
+  const deny45 = await delegateZcode({ prompt: 'FAKE_DENY', mode: 'build', timeout_ms: 15000 });
+  check('45: stopped-on-deny still blocked', deny45.status === 'blocked', deny45.status);
+  check('45: blocked hint lists denied tool', /Write/.test(deny45.error || ''), deny45.error);
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

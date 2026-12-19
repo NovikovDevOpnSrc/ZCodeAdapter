@@ -474,9 +474,16 @@ export function exitOutcome(job) {
 
 export function terminalStatus(parsed) {
   if (parsed.terminalError) return { status: 'failed', error: parsed.terminalError };
-  if (parsed.denials?.length || ['waiting', 'paused', 'running'].includes(parsed.projectionStatus)) {
-    return { status: 'blocked', error: BLOCKED_HINT };
+  const stuckProjection = ['waiting', 'paused', 'running'].includes(parsed.projectionStatus);
+  if (parsed.denials?.length) {
+    // Completed with a real answer despite denials → done (answer must not be
+    // lost); stopped on a denial (no answer / stuck projection) → blocked.
+    const completed = parsed.terminal && !stuckProjection
+      && typeof parsed.rawText === 'string' && parsed.rawText.trim() !== '';
+    if (!completed) return { status: 'blocked', error: BLOCKED_HINT };
+    return { status: 'done', error: null };
   }
+  if (stuckProjection) return { status: 'blocked', error: BLOCKED_HINT };
   return { status: 'done', error: null };
 }
 

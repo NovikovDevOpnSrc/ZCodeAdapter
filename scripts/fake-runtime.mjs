@@ -67,6 +67,12 @@ if (prompt.includes('FAKE_ERR')) {
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, response: 'boom' });
   process.exit(0);
 }
+if (prompt.includes('FAKE_DENY_DONE')) {
+  out({ type: 'permission.requested', payload: { requestId: 'r1', toolCallId: 't1', toolName: 'Write', riskLevel: 'high', input: { file_path: 'x.txt' } } });
+  out({ type: 'permission.resolved', payload: { requestId: 'r1', toolCallId: 't1', decision: 'deny', reason: 'headless' } });
+  out({ type: 'result', sessionId: 'sess_fake', response: 'finished despite denial', projection: { status: 'idle' }, usage: { totalTokens: 7 } });
+  process.exit(0);
+}
 if (prompt.includes('FAKE_DENY')) {
   out({ type: 'permission.requested', payload: { requestId: 'r1', toolCallId: 't1', toolName: 'Write', riskLevel: 'high', input: { file_path: 'x.txt' } } });
   out({ type: 'permission.resolved', payload: { requestId: 'r1', toolCallId: 't1', decision: 'deny', reason: 'headless' } });

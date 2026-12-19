@@ -69,9 +69,15 @@ ZCode-задачи делят слоты (`ZCODE_ADAPTER_MAX_CONCURRENT`, defaul
 (env `ZCODE_ADAPTER_TOOLSEARCH_MODE`: auto|native|local|off).
 Ошибка в терминальной записи (`is_error`/`subtype:error_*`/`projection.status:"error"`)
 → `failed`, не `done`. Отказы в правах (`permission.resolved decision:"deny`,
-у Qwen — `permission_denials`) или `projection.status:"waiting|paused|running"`
-→ `blocked`: в result есть `permission_denials` (≤10: tool + input ≤120 символов),
-`projection_status` и подсказка перезапустить в `mode=yolo` в рамках scope.
+у Qwen — `permission_denials`) различаются: воркер ОСТАНОВИЛСЯ на отказе
+(нет ответа / `projection.status:"waiting|paused|running"`) → `blocked`
+с подсказкой перезапустить в `mode=yolo` в рамках scope и перечнем отклонённых
+вызовов; воркер ЗАКОНЧИЛ с реальным ответом, несмотря на отказы → `done`
++ `permission_denials` + `warnings` («N call(s) denied…; ответ может быть
+неполным»). В обоих случаях в result есть `permission_denials`
+(≤10: tool + input ≤120 символов) и `projection_status`.
+Внимание: Qwen в `approval_mode=plan` читает только внутри `--cwd` — чтение
+вне рабочей папки отклоняется; для файлов вне неё ставьте `--cwd` в их папку.
 При `failed/timeout` в result добавляется `stderr_tail` (хвост диагностики).
 Exit codes CLI: 0 done, 1 failed, 2 timeout, 3 cancelled, 4 blocked.
 

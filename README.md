@@ -28,7 +28,7 @@ zcode-adapter (MCP-сервер + CLI, реестр задач на диске, 
 Flash для дешёвой разведки, 5.4 для сложного); `--toolsearch-mode native`
 по умолчанию (−44% входных токенов); промпты >20K символов уходят файлом
 `prompt.md` с короткой ссылкой. Ошибка терминальной записи → `failed` +
-`stderr_tail`; отказ в правах → `blocked` + `permission_denials` (exit CLI 4);
+`stderr_tail`; воркер остановился на отказе в правах → `blocked` + `permission_denials` (exit CLI 4), закончил с реальным ответом несмотря на отказы → `done` + `permission_denials` + `warnings`; Qwen в `plan` читает только внутри `--cwd`;
 abort Qwen по бюджету (exit 55) → `timeout`.
 Headless-режимы ZCode: `plan` и `yolo` рабочие; `edit` — только правки файлов;
 `build`/`guarded` — всё, что требует права, отклоняется.

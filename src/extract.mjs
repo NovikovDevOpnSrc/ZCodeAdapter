@@ -345,9 +345,18 @@ export function buildResult({ job, parsed, status, error }) {
   };
   if (parsed?.structuredOutput) result.structured_output = parsed.structuredOutput;
   if (parsed?.projectionStatus) result.projection_status = parsed.projectionStatus;
-  if (parsed?.denials?.length) result.permission_denials = parsed.denials;
-  if (status === 'blocked') result.error = truncate(error || BLOCKED_HINT, 500);
-  else if (error) result.error = truncate(String(error), 500);
+  if (parsed?.denials?.length) {
+    result.permission_denials = parsed.denials;
+    if (status === 'done') {
+      const tools = [...new Set(parsed.denials.map((d) => d.tool))].join(', ');
+      result.warnings = [`${parsed.denials.length} call(s) denied permissions (${tools}); the answer may be incomplete — see permission_denials`];
+    }
+  }
+  if (status === 'blocked') {
+    let hint = error || BLOCKED_HINT;
+    if (parsed?.denials?.length) hint += '; denied: ' + parsed.denials.map((d) => `${d.tool}(${d.input})`).join('; ');
+    result.error = truncate(hint, 500);
+  } else if (error) result.error = truncate(String(error), 500);
   if (status !== 'done') {
     const tail = tailFile(result.stderr_log)
       .split('\n')
