@@ -1038,10 +1038,15 @@ if (process.platform === 'linux') {
   check('39: null schema accepted (zcode)', okZ.status === 'done', okZ.status);
 }
 
-// 40. guard takeover: 3 processes forced interleaving, no overlap, free immediately (G3)
+// 40. guard takeover: 3 processes forced interleaving from a stuck dead guard (G3, H1)
 {
   const guardDir40 = path.join(process.env.ZCODE_ADAPTER_STATE, 'guardtest');
   fs.mkdirSync(guardDir40, { recursive: true });
+  const locks40 = path.join(process.env.ZCODE_ADAPTER_STATE, 'locks');
+  fs.mkdirSync(locks40, { recursive: true });
+  const g40 = path.join(locks40, 't-0.guard');
+  fs.mkdirSync(g40, { recursive: true });
+  fs.writeFileSync(path.join(g40, 'owner.json'), JSON.stringify({ pid: 999999 }));
   const jobsUrl40 = pathToFileURL(path.join(root, 'src', 'jobs.mjs')).href;
   const childCode40 = `
     import fs from 'node:fs';
@@ -1051,6 +1056,7 @@ if (process.platform === 'linux') {
     const me = process.pid;
     for (let k = 0; k < 15; k++) {
       if (J.acquireSlotGuard('t', 0, 3000)) {
+        if (k === 0) fs.writeFileSync(${JSON.stringify(process.env.ZCODE_ADAPTER_STATE)} + '/took40-' + me, '1');
         fs.writeFileSync(dir + '/inside-' + me, '1');
         await sleep(30);
         try { fs.rmSync(dir + '/inside-' + me); } catch {}
@@ -1069,12 +1075,20 @@ if (process.platform === 'linux') {
     await sleep(5);
   }
   await Promise.all(procs40.map((p) => new Promise((r) => { if (p.exitCode !== null || p.signalCode !== null) return r(); p.on('exit', r); })));
+  const took40 = fs.readdirSync(process.env.ZCODE_ADAPTER_STATE).filter((n) => n.startsWith('took40-'));
+  check('40: dead guard actually taken over', took40.length >= 1 && took40.every((n) => procs40.some((c) => 'took40-' + c.pid === n)), JSON.stringify(took40));
   check('40: guard no overlap (<=1 inside)', maxInside40 <= 1, `max=${maxInside40}`);
+  let ownAfter40 = null;
+  try { ownAfter40 = JSON.parse(fs.readFileSync(path.join(g40, 'owner.json'), 'utf8')); } catch {}
+  check('40: guard free or owned by a child after run', !fs.existsSync(g40) || (ownAfter40 && procs40.some((c) => c.pid === ownAfter40.pid)), JSON.stringify(ownAfter40));
   const t40 = Date.now();
   const got40 = J.acquireSlotGuard('t', 0, 3000);
   check('40: guard free immediately after release', got40 === true && Date.now() - t40 < 500, `${Date.now() - t40}ms`);
   J.releaseSlotGuard('t', 0);
+  const left40 = fs.readdirSync(locks40).filter((n) => n.includes('.guard.stale-') || n.includes('.guard.takeover'));
+  check('40: no stale/takeover leftovers', left40.length === 0, JSON.stringify(left40));
   fs.rmSync(guardDir40, { recursive: true, force: true });
+  for (const n of took40) fs.rmSync(path.join(process.env.ZCODE_ADAPTER_STATE, n), { force: true });
 }
 
 // 10. model$level parsing
