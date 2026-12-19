@@ -150,7 +150,7 @@ function slotBusy(owner) {
 
 // Per-slot guard mutex: serializes release/steal/claim/owner-read so a slot dir
 // cannot vanish or be substituted while another process reads or renames it.
-function acquireSlotGuard(kind, i, waitMs = 3000) {
+export function acquireSlotGuard(kind, i, waitMs = 3000) {
   const guard = path.join(locksDir(), `${kind}-${i}.guard`);
   const deadline = Date.now() + waitMs;
   for (;;) {
@@ -163,8 +163,23 @@ function acquireSlotGuard(kind, i, waitMs = 3000) {
       try { o = JSON.parse(fs.readFileSync(path.join(guard, 'owner.json'), 'utf8')); } catch { /* unreadable */ }
       if (o && o.pid === process.pid) return true;
       if (o && !isAlive(o.pid)) {
-        try { fs.rmSync(guard, { recursive: true, force: true }); } catch { /* raced */ }
-        continue;
+        const stale = `${guard}.stale-${crypto.randomBytes(4).toString('hex')}`;
+        try {
+          fs.renameSync(guard, stale);
+        } catch { continue; } // ENOENT: another process took it; re-read
+        let inside = null;
+        try { inside = JSON.parse(fs.readFileSync(path.join(stale, 'owner.json'), 'utf8')); } catch { /* unreadable */ }
+        if (inside && isAlive(inside.pid)) {
+          // we renamed a fresh live guard, not the dead one — put it back
+          try { fs.renameSync(stale, guard); } catch { try { fs.rmSync(stale, { recursive: true, force: true }); } catch { /* best-effort */ } }
+          continue;
+        }
+        try { fs.rmSync(stale, { recursive: true, force: true }); } catch { /* best-effort */ }
+        try {
+          fs.mkdirSync(guard);
+          try { fs.writeFileSync(path.join(guard, 'owner.json'), JSON.stringify({ pid: process.pid })); } catch { /* best-effort */ }
+          return true;
+        } catch { continue; } // someone recreated it; re-read
       }
       if (Date.now() > deadline) return false;
       sleepSync(10);
@@ -172,7 +187,7 @@ function acquireSlotGuard(kind, i, waitMs = 3000) {
   }
 }
 
-function releaseSlotGuard(kind, i) {
+export function releaseSlotGuard(kind, i) {
   const guard = path.join(locksDir(), `${kind}-${i}.guard`);
   try {
     const o = JSON.parse(fs.readFileSync(path.join(guard, 'owner.json'), 'utf8'));
