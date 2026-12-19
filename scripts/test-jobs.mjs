@@ -1034,6 +1034,45 @@ if (process.platform === 'linux') {
   check('39: null schema accepted (zcode)', okZ.status === 'done', okZ.status);
 }
 
+// 40. guard takeover: 3 processes forced interleaving, no overlap, free immediately (G3)
+{
+  const guardDir40 = path.join(process.env.ZCODE_ADAPTER_STATE, 'guardtest');
+  fs.mkdirSync(guardDir40, { recursive: true });
+  const jobsUrl40 = pathToFileURL(path.join(root, 'src', 'jobs.mjs')).href;
+  const childCode40 = `
+    import fs from 'node:fs';
+    const J = await import(${JSON.stringify(jobsUrl40)});
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const dir = ${JSON.stringify(guardDir40)};
+    const me = process.pid;
+    for (let k = 0; k < 15; k++) {
+      if (J.acquireSlotGuard('t', 0, 3000)) {
+        fs.writeFileSync(dir + '/inside-' + me, '1');
+        await sleep(30);
+        try { fs.rmSync(dir + '/inside-' + me); } catch {}
+        J.releaseSlotGuard('t', 0);
+      }
+      await sleep(5);
+    }
+  `;
+  const procs40 = [0, 1, 2].map(() => spawn(process.execPath, ['--input-type=module', '-e', childCode40], { stdio: 'ignore', windowsHide: true, env: { ...process.env, ZCODE_ADAPTER_TEST_GUARD_DELAY_MS: '40' } }));
+  let maxInside40 = 0;
+  const end40 = Date.now() + 6000;
+  while (Date.now() < end40) {
+    let n = 0;
+    try { n = fs.readdirSync(guardDir40).filter((f) => f.startsWith('inside-')).length; } catch {}
+    if (n > maxInside40) maxInside40 = n;
+    await sleep(5);
+  }
+  await Promise.all(procs40.map((p) => new Promise((r) => { if (p.exitCode !== null || p.signalCode !== null) return r(); p.on('exit', r); })));
+  check('40: guard no overlap (<=1 inside)', maxInside40 <= 1, `max=${maxInside40}`);
+  const t40 = Date.now();
+  const got40 = J.acquireSlotGuard('t', 0, 3000);
+  check('40: guard free immediately after release', got40 === true && Date.now() - t40 < 500, `${Date.now() - t40}ms`);
+  J.releaseSlotGuard('t', 0);
+  fs.rmSync(guardDir40, { recursive: true, force: true });
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

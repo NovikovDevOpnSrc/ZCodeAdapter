@@ -169,6 +169,36 @@ function slotBusy(owner) {
   return Date.now() - (owner.createdAt || 0) < SLOT_GRACE_MS;
 }
 
+function readGuardOwner(guard) {
+  try { return JSON.parse(fs.readFileSync(path.join(guard, 'owner.json'), 'utf8')); } catch { return null; }
+}
+
+function writeGuardOwner(guard) {
+  try { fs.writeFileSync(path.join(guard, 'owner.json'), JSON.stringify({ pid: process.pid })); } catch { /* best-effort */ }
+}
+
+// Short second mutex held only for "re-read owner -> rename dead guard -> create
+// ours". Under it a live guard is never renamed: a late process re-reads the
+// owner and, seeing it alive, simply waits instead of stealing/returning it.
+function withTakeoverLock(kind, i, fn) {
+  const lock = path.join(locksDir(), `${kind}-${i}.guard.takeover`);
+  const deadline = Date.now() + 2000;
+  for (;;) {
+    try { fs.mkdirSync(lock); break; } catch {
+      const o = readGuardOwner(lock);
+      if (o && !isAlive(o.pid)) {
+        const stale = `${lock}.stale-${crypto.randomBytes(4).toString('hex')}`;
+        try { fs.renameSync(lock, stale); fs.rmSync(stale, { recursive: true, force: true }); } catch { /* raced */ }
+        continue;
+      }
+      if (Date.now() > deadline) return fn(); // best-effort: proceed without the lock
+      sleepSync(5);
+    }
+  }
+  writeGuardOwner(lock);
+  try { return fn(); } finally { try { fs.rmSync(lock, { recursive: true, force: true }); } catch { /* ignore */ } }
+}
+
 // Per-slot guard mutex: serializes release/steal/claim/owner-read so a slot dir
 // cannot vanish or be substituted while another process reads or renames it.
 export function acquireSlotGuard(kind, i, waitMs = 3000) {
@@ -177,32 +207,30 @@ export function acquireSlotGuard(kind, i, waitMs = 3000) {
   for (;;) {
     try {
       fs.mkdirSync(guard);
-      try { fs.writeFileSync(path.join(guard, 'owner.json'), JSON.stringify({ pid: process.pid })); } catch { /* best-effort */ }
+      writeGuardOwner(guard);
       return true;
     } catch {
-      let o = null;
-      try { o = JSON.parse(fs.readFileSync(path.join(guard, 'owner.json'), 'utf8')); } catch { /* unreadable */ }
+      const o = readGuardOwner(guard);
       if (o && o.pid === process.pid) return true;
       if (o && !isAlive(o.pid)) {
-        const stale = `${guard}.stale-${crypto.randomBytes(4).toString('hex')}`;
-        try {
-          fs.renameSync(guard, stale);
-        } catch { continue; } // ENOENT: another process took it; re-read
-        let inside = null;
-        try { inside = JSON.parse(fs.readFileSync(path.join(stale, 'owner.json'), 'utf8')); } catch { /* unreadable */ }
-        if (inside && isAlive(inside.pid)) {
-          // we renamed a fresh live guard, not the dead one — put it back
-          try { fs.renameSync(stale, guard); } catch { try { fs.rmSync(stale, { recursive: true, force: true }); } catch { /* best-effort */ } }
-          continue;
-        }
-        try { fs.rmSync(stale, { recursive: true, force: true }); } catch { /* best-effort */ }
-        try {
-          fs.mkdirSync(guard);
-          try { fs.writeFileSync(path.join(guard, 'owner.json'), JSON.stringify({ pid: process.pid })); } catch { /* best-effort */ }
-          return true;
-        } catch { continue; } // someone recreated it; re-read
+        if (process.env.ZCODE_ADAPTER_TEST_GUARD_DELAY_MS) sleepSync(Number(process.env.ZCODE_ADAPTER_TEST_GUARD_DELAY_MS));
+        withTakeoverLock(kind, i, () => {
+          const cur = readGuardOwner(guard);
+          if (cur && cur.pid === process.pid) return;
+          if (cur && isAlive(cur.pid)) return; // live guard: never rename it
+          const stale = `${guard}.stale-${crypto.randomBytes(4).toString('hex')}`;
+          try { fs.renameSync(guard, stale); } catch { return; } // ENOENT: re-read
+          try { fs.rmSync(stale, { recursive: true, force: true }); } catch { /* best-effort */ }
+          try { fs.mkdirSync(guard); writeGuardOwner(guard); } catch { /* re-read */ }
+        });
+        const cur = readGuardOwner(guard);
+        if (cur && cur.pid === process.pid) return true;
+        continue;
       }
-      if (Date.now() > deadline) return false;
+      if (Date.now() > deadline) {
+        console.error(`GUARD_TIMEOUT: ${kind}-${i} guard not acquired within ${waitMs}ms (owner pid ${o?.pid})`);
+        return false;
+      }
       sleepSync(10);
     }
   }
@@ -301,7 +329,11 @@ export function supervisorOwnsSlot(meta) {
     writeOwnerAtomic(dir, { ...owner, pid: process.pid });
     return true;
   });
-  return res === undefined ? true : res;
+  if (res === undefined) {
+    console.error(`GUARD_TIMEOUT: supervisorOwnsSlot job ${meta.id} slot ${meta.slot} guard not ready; assuming ownership`);
+    return true;
+  }
+  return res;
 }
 
 function releaseSlot(meta) {
