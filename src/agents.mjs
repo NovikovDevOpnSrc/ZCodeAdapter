@@ -48,7 +48,7 @@ export function zcodeSpec(opts) {
     }
   }
   const cwd = resolveCwd(opts.cwd);
-  let prompt = opts.preset ? (opts.prompt || (opts.prompt_file ? fs.readFileSync(opts.prompt_file, 'utf8') : '')) : resolvePrompt(opts);
+  let prompt = opts.preset ? (opts.prompt || '') : resolvePrompt(opts);
   let mode = opts.mode || config.defaultMode;
   let outputSchema = opts.output_schema || null;
   if (opts.preset) {
@@ -82,7 +82,7 @@ export function zcodeSpec(opts) {
 
 export function qwenSpec(opts) {
   const cwd = resolveCwd(opts.cwd);
-  let prompt = opts.preset ? (opts.prompt || (opts.prompt_file ? fs.readFileSync(opts.prompt_file, 'utf8') : '')) : resolvePrompt(opts);
+  let prompt = opts.preset ? (opts.prompt || '') : resolvePrompt(opts);
   let approvalMode = opts.approval_mode || config.defaultApprovalMode;
   let outputSchema = opts.output_schema || null;
   if (opts.preset) {

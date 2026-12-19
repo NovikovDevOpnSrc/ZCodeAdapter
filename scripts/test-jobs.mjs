@@ -998,6 +998,15 @@ if (process.platform === 'linux') {
   g37(['add', '-A']); g37(['commit', '-qm', 'c']);
   const b37r = F.buildPresetPrompt({ preset: 'review', base_ref: 'HEAD~1', prompt: 'focus' }, repo37);
   check('37: base_ref in prompt', b37r.prompt.includes('HEAD~1'));
+  const pf37 = path.join(repo37, 'focus.txt');
+  fs.writeFileSync(pf37, 'FOCUS-MARKER-7Q\n');
+  const b37pf = F.buildPresetPrompt({ preset: 'review', prompt_file: pf37 }, repo37);
+  check('37: prompt_file becomes scope', b37pf.prompt.includes('FOCUS-MARKER-7Q'));
+  const b37both = F.buildPresetPrompt({ preset: 'review', prompt: 'PROMPT-WINS', prompt_file: pf37 }, repo37);
+  check('37: prompt priority over prompt_file', b37both.prompt.includes('PROMPT-WINS') && !b37both.prompt.includes('FOCUS-MARKER-7Q'));
+  let missErr = null;
+  try { F.buildPresetPrompt({ preset: 'review', prompt_file: path.join(repo37, 'nope.txt') }, repo37); } catch (e) { missErr = e.message; }
+  check('37: missing prompt_file friendly error', /prompt_file not found:/.test(missErr || ''), missErr);
   fs.rmSync(repo37, { recursive: true, force: true });
 }
 

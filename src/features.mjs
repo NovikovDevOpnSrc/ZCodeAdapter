@@ -81,7 +81,15 @@ export function buildPresetPrompt(opts, cwd) {
   const tplPath = path.join(adapterRoot, 'presets', `${preset}.md`);
   const tpl = fs.readFileSync(tplPath, 'utf8');
   const fileList = files.map((f) => `- ${f}`).join('\n') + (truncated ? `\n… (${all.length - MAX_REVIEW_FILES} more files truncated)` : '');
-  const scope = (opts.prompt && opts.prompt.trim()) || '(no extra focus; review the whole change)';
+  // prompt has priority over prompt_file when both are given.
+  let scopeText = opts.prompt;
+  if (scopeText == null || scopeText === '') {
+    if (opts.prompt_file) {
+      if (!fs.existsSync(opts.prompt_file)) throw new Error(`prompt_file not found: ${opts.prompt_file}`);
+      scopeText = fs.readFileSync(opts.prompt_file, 'utf8');
+    }
+  }
+  const scope = (scopeText && scopeText.trim()) || '(no extra focus; review the whole change)';
   const prompt = tpl
     .replace('{{FILES}}', () => fileList)
     .replace('{{SCOPE}}', () => scope)
