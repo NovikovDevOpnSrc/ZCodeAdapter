@@ -811,6 +811,13 @@ export function startJob(spec) {
     }
     metaPrompt = prompt.slice(0, 2000);
   }
+  if (kind === 'qwen' && outputSchema) {
+    const schemaFile = path.join(dir, 'output-schema.json');
+    fs.writeFileSync(schemaFile, JSON.stringify(outputSchema));
+    effArgs = [...effArgs];
+    const i = effArgs.indexOf('--json-schema');
+    if (i >= 0) effArgs[i + 1] = `@${schemaFile}`;
+  }
   const jobEnv = { ...env };
   let storageDir = null;
   if (kind === 'zcode') {
