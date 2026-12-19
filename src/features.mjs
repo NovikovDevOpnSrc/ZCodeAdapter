@@ -78,7 +78,7 @@ export function buildPresetPrompt(opts, cwd) {
   const base = (opts.base_ref != null && opts.base_ref !== '')
     ? String(opts.base_ref)
     : 'uncommitted changes relative to HEAD';
-  const tplPath = path.join(adapterRoot, 'presets', `${preset}.md`);
+  const tplPath = path.join(adapterRoot, 'presets', `${preset.replace(/_/g, '-')}.md`);
   const tpl = fs.readFileSync(tplPath, 'utf8');
   const fileList = files.map((f) => `- ${f}`).join('\n') + (truncated ? `\n… (${all.length - MAX_REVIEW_FILES} more files truncated)` : '');
   // prompt has priority over prompt_file when both are given.

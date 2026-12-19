@@ -1163,6 +1163,25 @@ if (process.platform === 'linux') {
   }
 }
 
+// 43. every PRESETS name resolves to an existing template; adversarial_review builds (issue #1)
+{
+  const F = await import('../src/features.mjs');
+  const repo43 = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-pre43-'));
+  const g43 = (a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: repo43, encoding: 'utf8', windowsHide: true });
+  g43(['init', '-q']);
+  fs.writeFileSync(path.join(repo43, 'a.txt'), 'v1\n');
+  g43(['add', '-A']); g43(['commit', '-qm', 'base']);
+  fs.writeFileSync(path.join(repo43, 'a.txt'), 'v2\n');
+  for (const name of F.PRESETS) {
+    const tpl = path.join(root, 'presets', `${name.replace(/_/g, '-')}.md`);
+    check(`43: template exists for ${name}`, fs.existsSync(tpl), tpl);
+  }
+  let b43 = null, e43 = null;
+  try { b43 = F.buildPresetPrompt({ preset: 'adversarial_review' }, repo43); } catch (e) { e43 = e.message; }
+  check('43: adversarial_review builds prompt', !!(b43 && /adversarial reviewer/i.test(b43.prompt)), e43);
+  fs.rmSync(repo43, { recursive: true, force: true });
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');
