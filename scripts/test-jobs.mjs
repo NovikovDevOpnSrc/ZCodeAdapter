@@ -1021,6 +1021,19 @@ if (process.platform === 'linux') {
   try { cancelJob(j38.job_id); } catch {}
 }
 
+// 39. output_schema falsy values rejected at acceptance, both specs (G4)
+{
+  for (const bad of [false, 0, '', [], 'abc', 5]) {
+    let ez = null, eq = null;
+    try { await delegateZcode({ prompt: 'FAKE_OK', output_schema: bad, timeout_ms: 15000 }); } catch (e) { ez = e.message; }
+    try { await delegateQwen({ prompt: 'FAKE_OK', output_schema: bad, timeout_ms: 15000 }); } catch (e) { eq = e.message; }
+    check(`39: zcode rejects falsy schema ${JSON.stringify(bad)}`, /schema must be an object/.test(ez || ''), ez);
+    check(`39: qwen rejects falsy schema ${JSON.stringify(bad)}`, /schema must be an object/.test(eq || ''), eq);
+  }
+  const okZ = await delegateZcode({ prompt: 'FAKE_OK', output_schema: null, mode: 'plan', timeout_ms: 15000 });
+  check('39: null schema accepted (zcode)', okZ.status === 'done', okZ.status);
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

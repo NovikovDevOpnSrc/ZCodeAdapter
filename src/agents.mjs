@@ -50,7 +50,7 @@ export function zcodeSpec(opts) {
   const cwd = resolveCwd(opts.cwd);
   let prompt = opts.preset ? (opts.prompt || '') : resolvePrompt(opts);
   let mode = opts.mode || config.defaultMode;
-  let outputSchema = opts.output_schema || null;
+  let outputSchema = (opts.output_schema === undefined || opts.output_schema === null) ? null : opts.output_schema;
   if (opts.preset) {
     if (opts.mode && opts.mode !== 'plan') throw new Error('preset review is read-only: mode must be plan (or omitted)');
     mode = 'plan';
@@ -84,7 +84,7 @@ export function qwenSpec(opts) {
   const cwd = resolveCwd(opts.cwd);
   let prompt = opts.preset ? (opts.prompt || '') : resolvePrompt(opts);
   let approvalMode = opts.approval_mode || config.defaultApprovalMode;
-  let outputSchema = opts.output_schema || null;
+  let outputSchema = (opts.output_schema === undefined || opts.output_schema === null) ? null : opts.output_schema;
   if (opts.preset) {
     if (opts.approval_mode && opts.approval_mode !== 'plan') throw new Error('preset review is read-only: approval_mode must be plan (or omitted)');
     approvalMode = 'plan';

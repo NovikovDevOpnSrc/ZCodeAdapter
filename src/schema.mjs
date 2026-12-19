@@ -57,7 +57,7 @@ const ALLOWED_TYPES = new Set(['object', 'array', 'string', 'number', 'integer',
 // Acceptance-time check: reject unsupported keywords / unknown types / boolean
 // schemas so the caller knows the constraint is actually enforced.
 export function checkSchema(schema, path = '$') {
-  if (typeof schema === 'boolean') return `${path}: boolean schemas are not supported`;
+  if (typeof schema === 'boolean') return `${path}: schema must be an object (boolean schemas are not supported)`;
   if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return `${path}: schema must be an object`;
   for (const k of Object.keys(schema)) {
     if (!ALLOWED_KEYWORDS.has(k)) return `${path}: unsupported keyword '${k}'`;
