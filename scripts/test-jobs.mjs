@@ -957,6 +957,10 @@ if (process.platform === 'linux') {
   check('35: sigint-only confirmed true (sigkill appended)', b35.res.status === 'cancelled' && b35.cleaned && b35.res.kill_confirmed !== false, `${b35.res.status} conf=${b35.res.kill_confirmed}`);
   const c35 = await runLadder('sigint,sigterm,sigkill', 'FAKE_INT_IGNORE');
   check('35: ignore-all dead via sigkill', c35.res.status === 'cancelled' && c35.dead, `${c35.res.status} dead=${c35.dead}`);
+  process.env.ZCODE_ADAPTER_KILL_GRACE_MS = '500';
+  const e35 = await runLadder('sigint,sigterm,sigkill', 'FAKE_INT_IGNORE');
+  check('35: 3 stages grace=500 single timeline <1.5s', e35.res.status === 'cancelled' && e35.dead && e35.ms < 1500, `${e35.res.status} ${e35.ms}ms`);
+  delete process.env.ZCODE_ADAPTER_KILL_GRACE_MS;
   const d35 = await runLadder('sigfoo,sigterm,sigkill', 'FAKE_INT_IGNORE');
   check('35: unknown signal rejected', /unknown signal 'sigfoo'/.test(d35.res.error || ''), d35.res.error);
   const m35 = metaOf(d35.jobId);

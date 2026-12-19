@@ -121,6 +121,33 @@ export function killTree(pid, { group = false, graceMs = killGraceDefault() } = 
   return !isAlive(pid);
 }
 
+// One timeline for several processes (supervisor + worker): each ladder stage
+// signals every alive pid and waits once, so cancellation is not doubled.
+export function killTreeMulti(pids, { group = false, graceMs = killGraceDefault() } = {}) {
+  const alive = () => pids.filter((p) => p && isAlive(p));
+  if (!alive().length) return true;
+  if (process.platform === 'win32') {
+    for (let i = 0; i < 2; i++) {
+      for (const p of alive()) spawnSync('taskkill', ['/pid', String(p), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 15000 });
+      const deadline = Date.now() + 1000;
+      while (Date.now() < deadline && alive().length) sleepSync(50);
+      if (!alive().length) return true;
+    }
+    return !alive().length;
+  }
+  const ladder = stopSignalLadder();
+  for (let idx = 0; idx < ladder.length; idx++) {
+    const cur = alive();
+    if (!cur.length) return true;
+    for (const p of cur) { try { process.kill(group ? -p : p, ladder[idx]); } catch { /* already gone */ } }
+    const wait = ladder[idx] === 'SIGKILL' ? 1000 : graceMs;
+    const deadline = Date.now() + wait;
+    while (Date.now() < deadline && alive().length) sleepSync(50);
+    if (!alive().length) return true;
+  }
+  return !alive().length;
+}
+
 function maxConcurrent(kind) {
   if (kind !== 'zcode') return Infinity;
   const n = Number(process.env.ZCODE_ADAPTER_MAX_CONCURRENT || 2);
@@ -1009,16 +1036,10 @@ export function cancelJob(id) {
     if (TERMINAL.has(fresh.status) && fresh.result) return fresh.result;
     let confirmed = true;
     const posix = process.platform !== 'win32';
-    if (fresh.supervisorPid && isAlive(fresh.supervisorPid)) {
-      confirmed = killTree(fresh.supervisorPid, { group: posix });
-      const after = readMeta(id);
-      const workerPid = after.pid || fresh.pid;
-      if (workerPid && isAlive(workerPid)) {
-        confirmed = killTree(workerPid, { group: posix }) && confirmed;
-      }
-    } else if (fresh.pid) {
-      confirmed = killTree(fresh.pid, { group: posix });
-    }
+    const after = readMeta(id);
+    const workerPid = after.pid || fresh.pid;
+    const pids = [fresh.supervisorPid, workerPid].filter(Boolean);
+    confirmed = killTreeMulti(pids, { group: posix });
     return finalize(fresh, 'cancelled', 'cancelled by caller', confirmed ? {} : { kill_confirmed: false }, 0);
   } finally {
     releaseDecisionLock(job, lock);
