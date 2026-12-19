@@ -570,6 +570,9 @@ function stoppedByOf(status, error, parsed) {
 
 function appendUsageJournal(meta) {
   try {
+    // Supervisor and poll can finalize the same running job concurrently;
+    // the exclusive marker makes the journal append happen exactly once.
+    try { fs.writeFileSync(path.join(meta.dir, 'usage-journaled'), '1', { flag: 'wx' }); } catch { return; }
     const level = meta.model && meta.model.includes('$') ? meta.model.split('$').pop() : null;
     const line = {
       ts: meta.endedAt, job_id: meta.id, kind: meta.kind, status: meta.status,
