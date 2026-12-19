@@ -11,7 +11,7 @@ process.env.ZCODE_ADAPTER_STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-tes
 process.env.ZCODE_ADAPTER_MAX_CONCURRENT = '1';
 process.env.ZCODE_ADAPTER_TEST_SLOT_DELAY = '1';
 
-const { delegateZcode, delegateQwen, startZcode, pollJob, cancelJob, pruneJobs } = await import('../src/agents.mjs');
+const { delegateZcode, delegateQwen, startZcode, pollJob, cancelJob, pruneJobs, zcodeSpec, qwenSpec } = await import('../src/agents.mjs');
 const { jobsDir } = await import('../src/config.mjs');
 const TERM = new Set(['done', 'failed', 'timeout', 'cancelled', 'blocked']);
 function alivePid(pid) {
@@ -1044,6 +1044,13 @@ if (process.platform === 'linux') {
   }
   const okZ = await delegateZcode({ prompt: 'FAKE_OK', output_schema: null, mode: 'plan', timeout_ms: 15000 });
   check('39: null schema accepted (zcode)', okZ.status === 'done', okZ.status);
+  for (const bad of [false, 0, '']) {
+    let ez = null, eq = null;
+    try { zcodeSpec({ preset: 'review', output_schema: bad, cwd: process.cwd() }); } catch (e) { ez = e.message; }
+    try { qwenSpec({ preset: 'review', output_schema: bad, cwd: process.cwd() }); } catch (e) { eq = e.message; }
+    check(`39: zcode preset rejects falsy schema ${JSON.stringify(bad)}`, /schema must be an object/.test(ez || ''), ez);
+    check(`39: qwen preset rejects falsy schema ${JSON.stringify(bad)}`, /schema must be an object/.test(eq || ''), eq);
+  }
 }
 
 // 40. guard takeover: 3 processes forced interleaving from a stuck dead guard (G3, H1)

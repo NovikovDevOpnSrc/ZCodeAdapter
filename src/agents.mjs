@@ -52,6 +52,7 @@ export function zcodeSpec(opts) {
   let prompt = opts.preset ? (opts.prompt || '') : resolvePrompt(opts);
   let mode = opts.mode || config.defaultMode;
   let outputSchema = (opts.output_schema === undefined || opts.output_schema === null) ? null : opts.output_schema;
+  assertSchema(outputSchema);
   if (opts.preset) {
     if (opts.mode && opts.mode !== 'plan') throw new Error('preset review is read-only: mode must be plan (or omitted)');
     mode = 'plan';
@@ -60,7 +61,6 @@ export function zcodeSpec(opts) {
     outputSchema = outputSchema || REVIEW_SCHEMA;
   }
   if (!ZCODE_MODES.includes(mode)) throw new Error(`mode must be one of ${ZCODE_MODES.join('|')}`);
-  assertSchema(outputSchema);
   if (outputSchema) prompt += schemaInstruction(outputSchema);
   const maxTokens = validateMaxTokens(opts.max_tokens);
   const timeoutMs = resolveTimeout(opts.timeout_ms);
@@ -86,6 +86,7 @@ export function qwenSpec(opts) {
   let prompt = opts.preset ? (opts.prompt || '') : resolvePrompt(opts);
   let approvalMode = opts.approval_mode || config.defaultApprovalMode;
   let outputSchema = (opts.output_schema === undefined || opts.output_schema === null) ? null : opts.output_schema;
+  assertSchema(outputSchema);
   if (opts.preset) {
     if (opts.approval_mode && opts.approval_mode !== 'plan') throw new Error('preset review is read-only: approval_mode must be plan (or omitted)');
     approvalMode = 'plan';
@@ -94,7 +95,6 @@ export function qwenSpec(opts) {
     outputSchema = outputSchema || REVIEW_SCHEMA;
   }
   if (!QWEN_MODES.includes(approvalMode)) throw new Error(`approval_mode must be one of ${QWEN_MODES.join('|')}`);
-  assertSchema(outputSchema);
   const maxTokens = validateMaxTokens(opts.max_tokens);
   const timeoutMs = resolveTimeout(opts.timeout_ms);
   const secs = Math.max(1, Math.round(timeoutMs / 1000));
