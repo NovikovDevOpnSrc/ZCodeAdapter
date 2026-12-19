@@ -1298,6 +1298,67 @@ if (process.platform === 'linux') {
   check('47: unshrinkable → null + path', obj.status === 'done' && obj.structured_output === null && typeof obj.structured_output_path === 'string' && fs.existsSync(obj.structured_output_path), JSON.stringify({ s: obj.structured_output, p: obj.structured_output_path }));
 }
 
+// 48. job_poll: job_ids array + wait_ms, cancel responsive during wait (round 15 item 3)
+{
+  const srv48 = spawn(process.execPath, [path.join(root, 'src', 'mcp-server.mjs')], { cwd: root, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: { ...process.env } });
+  let buf48 = '';
+  const pending48 = new Map();
+  let nextId48 = 1;
+  srv48.stdout.on('data', (chunk) => {
+    buf48 += chunk.toString('utf8');
+    let idx;
+    while ((idx = buf48.indexOf('\n')) >= 0) {
+      const line = buf48.slice(0, idx).trim();
+      buf48 = buf48.slice(idx + 1);
+      if (!line) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch { continue; }
+      if (msg.id != null && pending48.has(msg.id)) { pending48.get(msg.id)(msg); pending48.delete(msg.id); }
+    }
+  });
+  const rpc48 = (method, params, timeoutMs = 20000) => new Promise((resolve, reject) => {
+    const id = nextId48++;
+    const timer = setTimeout(() => { pending48.delete(id); reject(new Error('timeout: ' + method)); }, timeoutMs);
+    pending48.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
+    srv48.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+  const call48 = async (name, args, timeoutMs) => {
+    const r = await rpc48('tools/call', { name, arguments: args }, timeoutMs);
+    const text = r.result?.content?.[0]?.text ?? '';
+    try { return JSON.parse(text); } catch { return { __error: text }; }
+  };
+  try {
+    await rpc48('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't48', version: '0' } });
+    srv48.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    const j1 = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 20000 });
+    const j2 = startZcode({ prompt: 'FAKE_SLOW', mode: 'plan', timeout_ms: 30000 });
+    const j3 = startZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 60000 });
+    await sleep(1500);
+    const multi = await call48('job_poll', { job_ids: [j3.job_id, j1.job_id, j2.job_id] });
+    check('48: three jobs in order', multi.jobs?.length === 3 && multi.jobs[0].job_id === j3.job_id && multi.jobs[1].status === 'done' && multi.jobs[2].job_id === j2.job_id, JSON.stringify(multi.jobs?.map((j) => j.status)));
+    const tR = Date.now();
+    const wReady = await call48('job_poll', { job_ids: [j1.job_id], wait_ms: 5000 });
+    check('48: wait returns immediately when ready', Date.now() - tR < 1500 && wReady.jobs?.[0]?.status === 'done', `${Date.now() - tR}ms`);
+    const tH = Date.now();
+    const wHang = await call48('job_poll', { job_ids: [j3.job_id], wait_ms: 1500 });
+    const elH = Date.now() - tH;
+    check('48: wait times out for hanging job', elH >= 1400 && elH < 4000 && ['queued', 'running'].includes(wHang.jobs?.[0]?.status), `${elH}ms ${wHang.jobs?.[0]?.status}`);
+    const waitP = call48('job_poll', { job_ids: [j3.job_id], wait_ms: 8000 }, 15000);
+    await sleep(400);
+    const tC = Date.now();
+    await call48('job_cancel', { job_id: j3.job_id });
+    const cancelMs = Date.now() - tC;
+    check('48: cancel <1s during foreign wait', cancelMs < 1000, cancelMs + 'ms');
+    const wr = await waitP;
+    check('48: wait ends on terminal', wr.jobs?.[0]?.status === 'cancelled', wr.jobs?.[0]?.status);
+    const single = await call48('job_poll', { job_id: j1.job_id });
+    check('48: single job_id unwrapped', single.job_id === j1.job_id && !('jobs' in single));
+    cancelJob(j2.job_id);
+  } finally {
+    srv48.kill();
+  }
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

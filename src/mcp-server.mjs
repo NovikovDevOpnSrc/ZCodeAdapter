@@ -107,13 +107,29 @@ server.registerTool('qwen_start', {
   },
 }, wrapDelegate(startQwen));
 
+const TERMINAL_STATUSES = ['done', 'failed', 'timeout', 'cancelled', 'blocked'];
+const pollSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 server.registerTool('job_poll', {
-  description: 'Poll an async job. Returns status queued|running|done|failed|timeout|cancelled|blocked; on completion the compact result (summary, session_id, changed_files, diffstat, log paths; stderr_tail on failure; permission_denials/projection_status when blocked). blocked = worker was denied permissions or stalled; rerun with mode=yolo within scope. Polling also schedules queued jobs when a worker slot frees up.',
+  description: 'Poll one job (job_id) or up to 20 (job_ids -> {jobs:[...]} in order). wait_ms (0-25000) waits until any job finishes. Returns compact result on completion; polling also promotes queued jobs.',
   inputSchema: {
-    job_id: z.string(),
+    job_id: z.string().optional().describe('Single job id; response is the plain result object (no wrapper).'),
+    job_ids: z.array(z.string()).min(1).max(20).optional().describe('Up to 20 job ids; response {jobs:[...]} in the same order.'),
+    wait_ms: z.number().int().min(0).max(25000).optional().describe('Wait up to N ms until at least one job reaches a terminal status (default 0).'),
     events_tail: z.number().int().min(0).max(50).optional().describe('Include last N raw event lines (costs tokens; default 0).'),
   },
-}, wrap(({ job_id, events_tail }) => pollJob(job_id, { tail: events_tail || 0 })));
+}, wrap(async ({ job_id, job_ids, wait_ms, events_tail }) => {
+  const ids = job_ids ?? (job_id ? [job_id] : null);
+  if (!ids) throw new Error('job_id or job_ids is required');
+  const tail = events_tail || 0;
+  const deadline = Date.now() + (wait_ms || 0);
+  let results = ids.map((id) => pollJob(id, { tail }));
+  while (wait_ms > 0 && Date.now() < deadline && !results.some((r) => TERMINAL_STATUSES.includes(r.status))) {
+    await pollSleep(Math.min(200, Math.max(10, deadline - Date.now())));
+    results = ids.map((id) => pollJob(id, { tail }));
+  }
+  return job_ids ? { jobs: results } : results[0];
+}));
 
 server.registerTool('job_cancel', {
   description: 'Cancel a running job (kills the worker process tree). Cancellation is not success.',
