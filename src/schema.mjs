@@ -51,16 +51,51 @@ export function validateSchema(value, schema, path = '$') {
   return null;
 }
 
+const ALLOWED_KEYWORDS = new Set(['type', 'properties', 'required', 'items', 'enum', 'title', 'description']);
+const ALLOWED_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
+
+// Acceptance-time check: reject unsupported keywords / unknown types / boolean
+// schemas so the caller knows the constraint is actually enforced.
+export function checkSchema(schema, path = '$') {
+  if (typeof schema === 'boolean') return `${path}: boolean schemas are not supported`;
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return `${path}: schema must be an object`;
+  for (const k of Object.keys(schema)) {
+    if (!ALLOWED_KEYWORDS.has(k)) return `${path}: unsupported keyword '${k}'`;
+  }
+  if (schema.type !== undefined) {
+    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+    for (const t of types) {
+      if (!ALLOWED_TYPES.has(t)) return `${path}: unknown type '${t}'`;
+    }
+  }
+  if (schema.properties !== undefined) {
+    if (typeof schema.properties !== 'object' || Array.isArray(schema.properties)) return `${path}.properties: must be an object`;
+    for (const [k, sub] of Object.entries(schema.properties)) {
+      const err = checkSchema(sub, `${path}.properties.${k}`);
+      if (err) return err;
+    }
+  }
+  if (schema.items !== undefined) {
+    const err = checkSchema(schema.items, `${path}.items`);
+    if (err) return err;
+  }
+  if (schema.required !== undefined && !Array.isArray(schema.required)) return `${path}.required: must be an array`;
+  if (schema.enum !== undefined && !Array.isArray(schema.enum)) return `${path}.enum: must be an array`;
+  return null;
+}
+
 export function extractJson(text) {
   if (typeof text !== 'string') return null;
   let s = text.trim();
-  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fence) s = fence[1].trim();
+  const fences = [...s.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+  if (fences.length) s = fences[fences.length - 1][1].trim();
   try { return JSON.parse(s); } catch { /* fall through */ }
-  const start = s.indexOf('{');
-  const end = s.lastIndexOf('}');
-  if (start >= 0 && end > start) {
-    try { return JSON.parse(s.slice(start, end + 1)); } catch { /* not JSON */ }
+  for (const [o, c] of [['{', '}'], ['[', ']']]) {
+    const start = s.indexOf(o);
+    const end = s.lastIndexOf(c);
+    if (start >= 0 && end > start) {
+      try { return JSON.parse(s.slice(start, end + 1)); } catch { /* not JSON */ }
+    }
   }
   return null;
 }

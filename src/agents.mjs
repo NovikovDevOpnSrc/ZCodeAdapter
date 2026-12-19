@@ -5,6 +5,13 @@ import { config, requireRuntime, zcodeProviderEnv } from './config.mjs';
 import { startJob, runSync, pollJob, cancelJob, listJobs, pruneJobs } from './jobs.mjs';
 import { initProviderConfig, adapterProviderConfigPath, parseModelSelection } from './init.mjs';
 import { buildPresetPrompt, schemaInstruction, validateMaxTokens, REVIEW_SCHEMA } from './features.mjs';
+import { checkSchema } from './schema.mjs';
+
+function assertSchema(schema) {
+  if (!schema) return;
+  const err = checkSchema(schema);
+  if (err) throw new Error(`output_schema invalid: ${err}`);
+}
 
 export const ZCODE_MODES = ['plan', 'build', 'edit', 'yolo', 'guarded'];
 export const QWEN_MODES = ['plan', 'default', 'auto-edit', 'auto', 'yolo'];
@@ -52,6 +59,7 @@ export function zcodeSpec(opts) {
     outputSchema = outputSchema || REVIEW_SCHEMA;
   }
   if (!ZCODE_MODES.includes(mode)) throw new Error(`mode must be one of ${ZCODE_MODES.join('|')}`);
+  assertSchema(outputSchema);
   if (outputSchema) prompt += schemaInstruction(outputSchema);
   const maxTokens = validateMaxTokens(opts.max_tokens);
   const timeoutMs = resolveTimeout(opts.timeout_ms);
@@ -85,6 +93,7 @@ export function qwenSpec(opts) {
     outputSchema = outputSchema || REVIEW_SCHEMA;
   }
   if (!QWEN_MODES.includes(approvalMode)) throw new Error(`approval_mode must be one of ${QWEN_MODES.join('|')}`);
+  assertSchema(outputSchema);
   const maxTokens = validateMaxTokens(opts.max_tokens);
   const timeoutMs = resolveTimeout(opts.timeout_ms);
   const secs = Math.max(1, Math.round(timeoutMs / 1000));
