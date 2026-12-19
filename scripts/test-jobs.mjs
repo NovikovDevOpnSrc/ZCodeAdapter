@@ -1359,6 +1359,34 @@ if (process.platform === 'linux') {
   }
 }
 
+// 49. changed_files attribution: overlap_jobs (round 15 item 4)
+{
+  const mkRepo = (pfx) => {
+    const r = fs.mkdtempSync(path.join(os.tmpdir(), pfx));
+    const g = (a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: r, encoding: 'utf8', windowsHide: true });
+    g(['init', '-q']);
+    fs.writeFileSync(path.join(r, 'base.txt'), 'b\n');
+    g(['add', '-A']); g(['commit', '-qm', 'base']);
+    return r;
+  };
+  const repo49 = mkRepo('zca-ovl-');
+  process.env.ZCODE_ADAPTER_MAX_CONCURRENT = '2';
+  let rb;
+  try {
+    const a = startZcode({ prompt: 'FAKE_SLOW', mode: 'plan', cwd: repo49, timeout_ms: 30000 });
+    await sleep(600);
+    const b = startZcode({ prompt: 'FAKE_WRITE', mode: 'yolo', cwd: repo49, timeout_ms: 20000 });
+    rb = await waitTerminal(b.job_id, 15000);
+    await waitTerminal(a.job_id, 15000);
+  } finally { process.env.ZCODE_ADAPTER_MAX_CONCURRENT = '1'; }
+  check('49: concurrent jobs → overlap_jobs 1', rb.changed_files?.includes('hello.txt') && rb.overlap_jobs === 1, JSON.stringify({ cf: rb.changed_files, o: rb.overlap_jobs }));
+  const repo49b = mkRepo('zca-seq-');
+  const seq = await delegateZcode({ prompt: 'FAKE_WRITE', mode: 'yolo', cwd: repo49b, timeout_ms: 20000 });
+  check('49: sequential → overlap_jobs 0', seq.changed_files?.includes('hello.txt') && seq.overlap_jobs === 0, JSON.stringify(seq.overlap_jobs));
+  fs.rmSync(repo49, { recursive: true, force: true });
+  fs.rmSync(repo49b, { recursive: true, force: true });
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

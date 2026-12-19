@@ -536,6 +536,26 @@ function shrinkStructured(obj, cap) {
   return { ...clone, ...markers };
 }
 
+// changed_files is a cwd worktree delta, not proof this worker made the edits:
+// count other adapter jobs in the same cwd whose lifetime overlaps this one.
+function countOverlapJobs(meta) {
+  let n = 0;
+  const start = Date.parse(meta.createdAt || meta.startedAt);
+  const end = meta.endedAt ? Date.parse(meta.endedAt) : Date.now();
+  try {
+    for (const id of fs.readdirSync(jobsDir())) {
+      if (id === meta.id) continue;
+      let m;
+      try { m = readMeta(id); } catch { continue; }
+      if (m.cwd !== meta.cwd) continue;
+      const s = Date.parse(m.createdAt || m.startedAt);
+      const e = m.endedAt ? Date.parse(m.endedAt) : Date.now();
+      if (s < end && e > start) n++;
+    }
+  } catch { /* best-effort */ }
+  return n;
+}
+
 function stoppedByOf(status, error, parsed) {
   if (status === 'cancelled') return 'cancel';
   if (status === 'timeout') {
@@ -655,6 +675,7 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts
     fresh.resumed_from = fresh.resume ?? null;
     fresh.stopped_by = stoppedByOf(status, error, parsed);
     fresh.result = { ...buildResult({ job: fresh, parsed, status, error }), ...extra };
+    if (fresh.result.changed_files?.length) fresh.result.overlap_jobs = countOverlapJobs(fresh);
     if (fresh.preset && structured && structured.verdict) {
       const n = structured.findings_truncated?.total ?? (Array.isArray(structured.findings) ? structured.findings.length : 0);
       fresh.result.summary = `${structured.verdict}: ${n} finding(s)`;
