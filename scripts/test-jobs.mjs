@@ -1182,6 +1182,24 @@ if (process.platform === 'linux') {
   fs.rmSync(repo43, { recursive: true, force: true });
 }
 
+// 44. parseQwenStdout reads structured_result; native structured answer survives (issue #3)
+{
+  const dir44 = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-q44-'));
+  const rec44 = { type: 'result', subtype: 'success', session_id: 's44', terminal_reason: 'completed', is_error: false, result: 'not json text', structured_result: { verdict: 'approve', findings: [] } };
+  fs.writeFileSync(path.join(dir44, 'stdout.log'), JSON.stringify(rec44) + '\n');
+  const p44 = parseQwenStdout(path.join(dir44, 'stdout.log'));
+  check('44: structured_result picked up', JSON.stringify(p44.structuredOutput) === JSON.stringify(rec44.structured_result), JSON.stringify(p44.structuredOutput));
+  fs.rmSync(dir44, { recursive: true, force: true });
+  const { config } = await import('../src/config.mjs');
+  const savedQwen44 = config.qwen;
+  config.qwen = { bin: process.execPath, nodeArgs: [path.join(root, 'scripts', 'fake-qwen.mjs')], shell: false };
+  try {
+    const r44 = await delegateQwen({ prompt: 'FAKE_QWEN_STRUCT', approval_mode: 'plan', output_schema: { type: 'object', properties: { verdict: { type: 'string' } }, required: ['verdict'] }, timeout_ms: 20000 });
+    check('44: qwen done with native structured_result', r44.status === 'done', r44.status + ' ' + (r44.error || ''));
+    check('44: structured_output from structured_result', r44.structured_output?.verdict === 'approve', JSON.stringify(r44.structured_output));
+  } finally { config.qwen = savedQwen44; }
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

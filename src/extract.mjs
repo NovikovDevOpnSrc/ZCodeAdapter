@@ -151,8 +151,9 @@ export function parseQwenStdout(stdoutPath) {
   if (!out.terminal && events.length === 1) out.terminal = events[0];
   out.terminalError = terminalErrorOf(out.terminal);
   out.rawText = pickText(out.terminal) ?? (lastAssistant ? assistantText(lastAssistant) : null);
-  if (out.terminal?.structured_output && typeof out.terminal.structured_output === 'object') {
-    out.structuredOutput = out.terminal.structured_output;
+  const structured = out.terminal?.structured_output ?? out.terminal?.structured_result;
+  if (structured && typeof structured === 'object') {
+    out.structuredOutput = structured;
   }
   const pd = out.terminal?.permission_denials;
   if (Array.isArray(pd)) {
