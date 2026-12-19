@@ -202,7 +202,13 @@ function readGuardOwner(guard) {
 }
 
 function writeGuardOwner(guard) {
-  try { fs.writeFileSync(path.join(guard, 'owner.json'), JSON.stringify({ pid: process.pid })); } catch { /* best-effort */ }
+  fs.writeFileSync(path.join(guard, 'owner.json'), JSON.stringify({ pid: process.pid }));
+}
+
+// An owner-less guard dir (crash between mkdir and owner.json) is stale once
+// its mtime is >=2s old; younger ones are waited for, not stolen.
+function guardDirStale(dir) {
+  try { return Date.now() - fs.statSync(dir).mtimeMs >= 2000; } catch { return false; }
 }
 
 // Short second mutex held only for "re-read owner -> rename dead guard -> create
@@ -212,18 +218,23 @@ function withTakeoverLock(kind, i, fn) {
   const lock = path.join(locksDir(), `${kind}-${i}.guard.takeover`);
   const deadline = Date.now() + 2000;
   for (;;) {
-    try { fs.mkdirSync(lock); break; } catch {
+    let created = false;
+    try { fs.mkdirSync(lock); created = true; } catch { /* exists */ }
+    if (created) {
+      try { writeGuardOwner(lock); break; } catch {
+        try { fs.rmSync(lock, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
+    } else {
       const o = readGuardOwner(lock);
-      if (o && !isAlive(o.pid)) {
+      if ((o && !isAlive(o.pid)) || (!o && guardDirStale(lock))) {
         const stale = `${lock}.stale-${crypto.randomBytes(4).toString('hex')}`;
         try { fs.renameSync(lock, stale); fs.rmSync(stale, { recursive: true, force: true }); } catch { /* raced */ }
         continue;
       }
-      if (Date.now() > deadline) return fn(); // best-effort: proceed without the lock
-      sleepSync(5);
     }
+    if (Date.now() > deadline) return fn(); // best-effort: proceed without the lock
+    sleepSync(5);
   }
-  writeGuardOwner(lock);
   try { return fn(); } finally { try { fs.rmSync(lock, { recursive: true, force: true }); } catch { /* ignore */ } }
 }
 
@@ -233,34 +244,46 @@ export function acquireSlotGuard(kind, i, waitMs = 3000) {
   const guard = path.join(locksDir(), `${kind}-${i}.guard`);
   const deadline = Date.now() + waitMs;
   for (;;) {
-    try {
-      fs.mkdirSync(guard);
-      writeGuardOwner(guard);
-      return true;
-    } catch {
-      const o = readGuardOwner(guard);
-      if (o && o.pid === process.pid) return true;
-      if (o && !isAlive(o.pid)) {
-        if (process.env.ZCODE_ADAPTER_TEST_GUARD_DELAY_MS) sleepSync(Number(process.env.ZCODE_ADAPTER_TEST_GUARD_DELAY_MS));
-        withTakeoverLock(kind, i, () => {
-          const cur = readGuardOwner(guard);
-          if (cur && cur.pid === process.pid) return;
-          if (cur && isAlive(cur.pid)) return; // live guard: never rename it
-          const stale = `${guard}.stale-${crypto.randomBytes(4).toString('hex')}`;
-          try { fs.renameSync(guard, stale); } catch { return; } // ENOENT: re-read
-          try { fs.rmSync(stale, { recursive: true, force: true }); } catch { /* best-effort */ }
-          try { fs.mkdirSync(guard); writeGuardOwner(guard); } catch { /* re-read */ }
-        });
-        const cur = readGuardOwner(guard);
-        if (cur && cur.pid === process.pid) return true;
+    let created = false;
+    try { fs.mkdirSync(guard); created = true; } catch { /* exists */ }
+    if (created) {
+      try { writeGuardOwner(guard); return true; } catch {
+        // owner write failed: drop the dir we just created and retry
+        try { fs.rmSync(guard, { recursive: true, force: true }); } catch { /* ignore */ }
+        if (Date.now() > deadline) {
+          console.error(`GUARD_TIMEOUT: ${kind}-${i} guard owner write failed within ${waitMs}ms`);
+          return false;
+        }
+        sleepSync(10);
         continue;
       }
-      if (Date.now() > deadline) {
-        console.error(`GUARD_TIMEOUT: ${kind}-${i} guard not acquired within ${waitMs}ms (owner pid ${o?.pid})`);
-        return false;
-      }
-      sleepSync(10);
     }
+    const o = readGuardOwner(guard);
+    if (o && o.pid === process.pid) return true;
+    if ((o && !isAlive(o.pid)) || (!o && guardDirStale(guard))) {
+      if (process.env.ZCODE_ADAPTER_TEST_GUARD_DELAY_MS) sleepSync(Number(process.env.ZCODE_ADAPTER_TEST_GUARD_DELAY_MS));
+      withTakeoverLock(kind, i, () => {
+        const cur = readGuardOwner(guard);
+        if (cur && cur.pid === process.pid) return;
+        if (cur && isAlive(cur.pid)) return; // live guard: never rename it
+        if (!cur && !guardDirStale(guard)) return; // fresh owner-less: wait, don't steal
+        const stale = `${guard}.stale-${crypto.randomBytes(4).toString('hex')}`;
+        try { fs.renameSync(guard, stale); } catch { return; } // ENOENT: re-read
+        try { fs.rmSync(stale, { recursive: true, force: true }); } catch { /* best-effort */ }
+        try { fs.mkdirSync(guard); } catch { return; }
+        try { writeGuardOwner(guard); } catch {
+          try { fs.rmSync(guard, { recursive: true, force: true }); } catch { /* ignore */ }
+        }
+      });
+      const cur = readGuardOwner(guard);
+      if (cur && cur.pid === process.pid) return true;
+      continue;
+    }
+    if (Date.now() > deadline) {
+      console.error(`GUARD_TIMEOUT: ${kind}-${i} guard not acquired within ${waitMs}ms (owner pid ${o?.pid})`);
+      return false;
+    }
+    sleepSync(10);
   }
 }
 

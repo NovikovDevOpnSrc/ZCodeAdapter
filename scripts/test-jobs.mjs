@@ -1091,6 +1091,43 @@ if (process.platform === 'linux') {
   for (const n of took40) fs.rmSync(path.join(process.env.ZCODE_ADAPTER_STATE, n), { force: true });
 }
 
+// 41. owner-less guard and takeover mutex are not permanent traps (H2)
+{
+  const locks41 = path.join(process.env.ZCODE_ADAPTER_STATE, 'locks');
+  fs.mkdirSync(locks41, { recursive: true });
+  const age41 = (p) => { const t = new Date(Date.now() - 5000); fs.utimesSync(p, t, t); };
+  const g41 = path.join(locks41, 'poison-0.guard');
+  fs.mkdirSync(g41, { recursive: true }); age41(g41);
+  let t41 = Date.now();
+  const gotA = J.acquireSlotGuard('poison', 0, 3000);
+  const msA = Date.now() - t41;
+  check('41: old owner-less guard acquired <1s', gotA === true && msA < 1000, `${gotA} ${msA}ms`);
+  J.releaseSlotGuard('poison', 0);
+  fs.mkdirSync(g41, { recursive: true });
+  t41 = Date.now();
+  const gotB = J.acquireSlotGuard('poison', 0, 300);
+  const msB = Date.now() - t41;
+  check('41: fresh owner-less guard waits, not stolen', gotB === false && msB >= 250 && fs.existsSync(g41) && !fs.existsSync(path.join(g41, 'owner.json')), `${gotB} ${msB}ms`);
+  fs.rmSync(g41, { recursive: true, force: true });
+  const g41c = path.join(locks41, 'zcode-0.guard');
+  fs.mkdirSync(g41c, { recursive: true }); age41(g41c);
+  const j41 = startZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 20000 });
+  const r41 = await waitTerminal(j41.job_id, 12000);
+  check('41: job self-starts past owner-less guard (no manual cleanup)', r41.status === 'done', r41.status);
+  const g41d = path.join(locks41, 'unit2-0.guard');
+  fs.mkdirSync(g41d, { recursive: true });
+  fs.writeFileSync(path.join(g41d, 'owner.json'), JSON.stringify({ pid: 999999 }));
+  const tk41 = path.join(locks41, 'unit2-0.guard.takeover');
+  fs.mkdirSync(tk41, { recursive: true }); age41(tk41);
+  t41 = Date.now();
+  const gotD = J.acquireSlotGuard('unit2', 0, 2500);
+  const msD = Date.now() - t41;
+  check('41: owner-less takeover mutex stolen fast', gotD === true && msD < 1000, `${gotD} ${msD}ms`);
+  J.releaseSlotGuard('unit2', 0);
+  const left41 = fs.readdirSync(locks41).filter((n) => n.includes('.guard.takeover') || n.includes('.guard.stale-'));
+  check('41: no takeover/stale leftovers', left41.length === 0, JSON.stringify(left41));
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');
