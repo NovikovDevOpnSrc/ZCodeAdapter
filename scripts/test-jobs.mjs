@@ -1143,6 +1143,26 @@ if (process.platform === 'linux') {
   check('41: no takeover/stale leftovers', left41.length === 0, JSON.stringify(left41));
 }
 
+// 42. STOP_SIGNALS warning printed once: startup warns, doctor check is quiet (H5)
+{
+  process.env.ZCODE_ADAPTER_STOP_SIGNALS = 'sigfoo';
+  const origErr42 = console.error;
+  let calls42 = [];
+  console.error = (...a) => calls42.push(a.join(' '));
+  try {
+    J.validateStopSignals();
+    const startupWarns = calls42.filter((s) => s.includes('unknown signal')).length;
+    calls42 = [];
+    J.validateStopSignals(false);
+    const doctorWarns = calls42.filter((s) => s.includes('unknown signal')).length;
+    check('42: startup warns once', startupWarns === 1, String(startupWarns));
+    check('42: doctor check quiet (no second warning)', doctorWarns === 0, String(doctorWarns));
+  } finally {
+    console.error = origErr42;
+    delete process.env.ZCODE_ADAPTER_STOP_SIGNALS;
+  }
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

@@ -139,7 +139,7 @@ export function runDoctor() {
     add('qwen_mcp', 'warn', 'qwen mcp list failed');
   }
 
-  const badSignals = validateStopSignals();
+  const badSignals = validateStopSignals(false);
   if (badSignals.length) add('stop_signals', 'warn', `ZCODE_ADAPTER_STOP_SIGNALS has unknown signals (${badSignals.join(',')}); default ladder sigterm,sigkill is used`);
   else add('stop_signals', 'ok', process.env.ZCODE_ADAPTER_STOP_SIGNALS || 'sigterm,sigkill (default)');
 

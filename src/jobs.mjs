@@ -76,13 +76,13 @@ function killGraceDefault() {
 
 const ALLOWED_STOP_SIGNALS = ['sigint', 'sigterm', 'sigkill'];
 
-export function validateStopSignals() {
+export function validateStopSignals(warn = true) {
   const raw = process.env.ZCODE_ADAPTER_STOP_SIGNALS;
   if (raw == null || raw.trim() === '') return [];
   const bad = [];
   for (const name of raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)) {
     if (!ALLOWED_STOP_SIGNALS.includes(name)) {
-      console.error(`ZCODE_ADAPTER_STOP_SIGNALS: unknown signal '${name}' (allowed: ${ALLOWED_STOP_SIGNALS.join(',')}); falling back to default ladder sigterm,sigkill`);
+      if (warn) console.error(`ZCODE_ADAPTER_STOP_SIGNALS: unknown signal '${name}' (allowed: ${ALLOWED_STOP_SIGNALS.join(',')}); falling back to default ladder sigterm,sigkill`);
       bad.push(name);
     }
   }
