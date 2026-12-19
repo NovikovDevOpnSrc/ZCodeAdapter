@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1224,6 +1224,65 @@ if (process.platform === 'linux') {
   const deny45 = await delegateZcode({ prompt: 'FAKE_DENY', mode: 'build', timeout_ms: 15000 });
   check('45: stopped-on-deny still blocked', deny45.status === 'blocked', deny45.status);
   check('45: blocked hint lists denied tool', /Write/.test(deny45.error || ''), deny45.error);
+}
+
+// 46. usage accounting: meta/result usage, journal, CLI usage (round 15 item 1)
+{
+  const full = await delegateZcode({ prompt: 'FAKE_USAGE_FULL', mode: 'plan', timeout_ms: 15000 });
+  check('46: done usage final', full.usage?.source === 'zcode.result' && full.usage?.observed === 'final', JSON.stringify(full.usage));
+  check('46: usage fields', full.usage?.input_tokens === 1200 && full.usage?.output_tokens === 300 && full.usage?.total_tokens === 1500 && full.usage?.cache_read_tokens === 800 && full.usage?.model_requests === 2, JSON.stringify(full.usage));
+  const mFull = metaOf(full.job_id);
+  check('46: meta usage + timing + stopped_by', mFull.usage?.total_tokens === 1500 && typeof mFull.queue_ms === 'number' && typeof mFull.run_ms === 'number' && mFull.resumed_from === null && mFull.stopped_by === 'result', JSON.stringify({ q: mFull.queue_ms, r: mFull.run_ms, s: mFull.stopped_by }));
+  const to = await delegateZcode({ prompt: 'FAKE_USAGE_OVER', mode: 'plan', timeout_ms: 2500 });
+  check('46: timeout usage partial', to.status === 'timeout' && to.usage?.observed === 'partial' && to.usage?.source === 'zcode.session.updated', JSON.stringify(to.usage));
+  check('46: partial sums once per request', to.usage?.total_tokens === 3000 && to.usage?.model_requests === 2 && to.usage?.input_tokens === null, JSON.stringify(to.usage));
+  check('46: deadline stopped_by', metaOf(to.job_id).stopped_by === 'deadline', metaOf(to.job_id).stopped_by);
+  const hang = startZcode({ prompt: 'FAKE_HANG', mode: 'plan', timeout_ms: 30000 });
+  await sleep(800);
+  const canc = cancelJob(hang.job_id);
+  check('46: cancel without usage → none', canc.usage?.observed === 'none' && canc.usage?.source === null, JSON.stringify(canc.usage));
+  const over = startZcode({ prompt: 'FAKE_USAGE_OVER', mode: 'plan', timeout_ms: 30000 });
+  await sleep(1200);
+  const canc2 = cancelJob(over.job_id);
+  check('46: cancel with events → partial', canc2.usage?.observed === 'partial' && canc2.usage?.total_tokens === 3000, JSON.stringify(canc2.usage));
+  check('46: cancel stopped_by', metaOf(over.job_id).stopped_by === 'cancel', metaOf(over.job_id).stopped_by);
+  const bud = await delegateZcode({ prompt: 'FAKE_USAGE_OVER', mode: 'plan', max_tokens: 2000, timeout_ms: 20000 });
+  check('46: token budget stopped_by', bud.status === 'timeout' && metaOf(bud.job_id).stopped_by === 'token_budget', metaOf(bud.job_id).stopped_by);
+  const ok46 = await delegateZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 15000 });
+  check('46: missing fields → null', ok46.usage?.total_tokens === 1 && ok46.usage?.input_tokens === null && ok46.usage?.output_tokens === null && ok46.usage?.cache_read_tokens === null, JSON.stringify(ok46.usage));
+  const { config } = await import('../src/config.mjs');
+  const savedQwen46 = config.qwen;
+  config.qwen = { bin: process.execPath, nodeArgs: [path.join(root, 'scripts', 'fake-qwen.mjs')], shell: false };
+  let qFull, qNo;
+  try {
+    qFull = await delegateQwen({ prompt: 'FAKE_QWEN_USAGE_FULL', approval_mode: 'plan', timeout_ms: 20000 });
+    qNo = await delegateQwen({ prompt: 'FAKE_QWEN_NO_USAGE', approval_mode: 'plan', timeout_ms: 20000 });
+  } finally { config.qwen = savedQwen46; }
+  check('46: qwen usage final', qFull.usage?.source === 'qwen.result' && qFull.usage?.observed === 'final' && qFull.usage?.input_tokens === 90 && qFull.usage?.cache_read_tokens === 40 && qFull.usage?.model_requests === 2, JSON.stringify(qFull.usage));
+  check('46: qwen without usage → none', qNo.usage?.observed === 'none' && qNo.usage?.total_tokens === null, JSON.stringify(qNo.usage));
+  const jfile = path.join(process.env.ZCODE_ADAPTER_STATE, 'usage.jsonl');
+  let jlines = [];
+  try { jlines = fs.readFileSync(jfile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { /* no journal yet */ }
+  const jids = jlines.map((l) => l.job_id);
+  check('46: journal no duplicates', new Set(jids).size === jids.length, `${jids.length} lines`);
+  const metas46 = fs.readdirSync(jobsDir()).map((id) => { try { return metaOf(id); } catch { return null; } }).filter((m) => m && TERM.has(m.status));
+  check('46: every terminal job journaled once', metas46.every((m) => jids.filter((i) => i === m.id).length === 1), `${metas46.length} terminal metas`);
+  check('46: journal fields', jlines.every((l) => l.ts && l.kind && 'model' in l && 'reasoning_level' in l && 'mode' in l && typeof l.prompt_chars === 'number' && l.status && (l.run_ms === null || typeof l.run_ms === 'number')));
+  const bin46 = path.join(root, 'bin', 'zcode-adapter.mjs');
+  const cli46 = spawnSync(process.execPath, [bin46, 'usage', '--json'], { env: process.env, encoding: 'utf8', windowsHide: true });
+  let rep46 = null;
+  try { rep46 = JSON.parse(cli46.stdout); } catch { /* reported below */ }
+  check('46: CLI usage --json parses', !!rep46, (cli46.stdout || cli46.stderr || '').slice(0, 200));
+  const jsum = (f) => jlines.reduce((a, l) => a + (l[f] || 0), 0);
+  check('46: CLI totals match journal', rep46 && rep46.totals?.total_tokens === jsum('total_tokens') && rep46.totals?.input_tokens === jsum('input_tokens') && rep46.totals?.cache_read_tokens === jsum('cache_read_tokens'), JSON.stringify(rep46?.totals));
+  const cov = (o) => jlines.filter((l) => l.observed === o).length;
+  check('46: CLI coverage', rep46 && rep46.coverage?.final === cov('final') && rep46.coverage?.partial === cov('partial') && rep46.coverage?.none === cov('none'), JSON.stringify(rep46?.coverage));
+  check('46: CLI statuses + percentiles', rep46 && rep46.jobs_by_status?.done >= 1 && rep46.jobs_by_status?.timeout >= 1 && typeof rep46.run_ms?.p50 === 'number' && typeof rep46.run_ms?.p95 === 'number', JSON.stringify(rep46?.run_ms));
+  const cliQ46 = spawnSync(process.execPath, [bin46, 'usage', '--kind', 'qwen', '--json'], { env: process.env, encoding: 'utf8', windowsHide: true });
+  let repQ46 = null;
+  try { repQ46 = JSON.parse(cliQ46.stdout); } catch { /* reported below */ }
+  const jq = jlines.filter((l) => l.kind === 'qwen');
+  check('46: CLI kind filter', repQ46 && repQ46.jobs === jq.length && repQ46.totals?.total_tokens === jq.reduce((a, l) => a + (l.total_tokens || 0), 0), JSON.stringify(repQ46?.totals));
 }
 
 // 10. model$level parsing

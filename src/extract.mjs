@@ -44,6 +44,28 @@ function findTokens(obj) {
 
 export const BLOCKED_HINT = 'headless worker cannot obtain permission approvals; rerun with mode=yolo within the task scope, or pre-approve permission rules';
 
+function emptyUsage() {
+  return { source: null, input_tokens: null, output_tokens: null, cache_read_tokens: null, total_tokens: null, model_requests: null, observed: 'none' };
+}
+
+function deriveTotal(u) {
+  if (u.total_tokens == null && u.input_tokens != null && u.output_tokens != null) {
+    u.total_tokens = u.input_tokens + u.output_tokens;
+    u.total_derived = true;
+  }
+  return u;
+}
+
+function sumUsageFields(list) {
+  const out = {};
+  for (const f of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'totalTokens']) {
+    let s = null;
+    for (const u of list) if (typeof u[f] === 'number') s = (s ?? 0) + u[f];
+    out[f] = s;
+  }
+  return out;
+}
+
 export function terminalErrorOf(terminal) {
   if (!terminal || typeof terminal !== 'object') return null;
   if (terminal.projection?.status === 'error') {
@@ -67,7 +89,7 @@ function denialEntry(tool, input) {
 export function parseZcodeEvents(eventsPath) {
   const out = {
     sessionId: null, terminal: null, terminalError: null, tokens: null, eventCount: 0,
-    denials: [], projectionStatus: null, rawText: null, structuredOutput: null,
+    denials: [], projectionStatus: null, rawText: null, structuredOutput: null, usage: emptyUsage(),
   };
   if (!fs.existsSync(eventsPath)) return out;
   const requested = new Map();
@@ -75,6 +97,9 @@ export function parseZcodeEvents(eventsPath) {
   let usageSum = 0;
   let usageFallback = 0;
   let usageFinal = null;
+  let usageFinalObj = null;
+  const reqUsages = [];
+  const plainUsages = [];
   for (const line of lines) {
     const t = line.trim();
     if (!t) continue;
@@ -88,12 +113,14 @@ export function parseZcodeEvents(eventsPath) {
       // usage: provider-response completion (finishReason) and assistant-message
       // completion (cacheHit). Count once per request via the cacheHit event;
       // fall back to plain usage events only when no cacheHit event is present.
-      if (p.cacheHit !== undefined) usageSum += p.usage.totalTokens;
-      else usageFallback += p.usage.totalTokens;
+      if (p.cacheHit !== undefined) { usageSum += p.usage.totalTokens; reqUsages.push(p.usage); }
+      else { usageFallback += p.usage.totalTokens; plainUsages.push(p.usage); }
     }
     if (ev?.type === 'result' || ev?.type === 'turn.completed') {
       const ft = findTokens(ev) ?? p?.usage?.totalTokens ?? null;
       if (ft != null) usageFinal = ft;
+      const u = ev.usage ?? p?.usage;
+      if (u && typeof u === 'object') usageFinalObj = u;
     }
     if (ev?.type === 'permission.requested' && p) {
       requested.set(p.requestId, { tool: p.toolName, input: p.input });
@@ -111,6 +138,27 @@ export function parseZcodeEvents(eventsPath) {
     }
   }
   out.tokens = usageFinal != null ? usageFinal : (usageSum > 0 ? usageSum : (usageFallback > 0 ? usageFallback : null));
+  if (usageFinalObj) {
+    out.usage = deriveTotal({
+      source: 'zcode.result', observed: 'final',
+      input_tokens: usageFinalObj.inputTokens ?? null,
+      output_tokens: usageFinalObj.outputTokens ?? null,
+      cache_read_tokens: usageFinalObj.cacheReadTokens ?? null,
+      total_tokens: usageFinalObj.totalTokens ?? null,
+      model_requests: usageFinalObj.modelRequestCount ?? null,
+    });
+  } else {
+    const list = reqUsages.length ? reqUsages : plainUsages;
+    if (list.length) {
+      const s = sumUsageFields(list);
+      out.usage = deriveTotal({
+        source: 'zcode.session.updated', observed: 'partial',
+        input_tokens: s.inputTokens, output_tokens: s.outputTokens,
+        cache_read_tokens: s.cacheReadTokens, total_tokens: s.totalTokens,
+        model_requests: list.length,
+      });
+    }
+  }
   return out;
 }
 
@@ -122,7 +170,7 @@ function assistantText(ev) {
 }
 
 export function parseQwenStdout(stdoutPath) {
-  const out = { sessionId: null, terminal: null, terminalError: null, tokens: null, denials: [], projectionStatus: null, rawText: null, structuredOutput: null };
+  const out = { sessionId: null, terminal: null, terminalError: null, tokens: null, denials: [], projectionStatus: null, rawText: null, structuredOutput: null, usage: emptyUsage() };
   if (!fs.existsSync(stdoutPath)) return out;
   const raw = fs.readFileSync(stdoutPath, 'utf8').trim();
   if (!raw) return out;
@@ -160,6 +208,17 @@ export function parseQwenStdout(stdoutPath) {
     for (const d of pd.slice(0, 10)) {
       out.denials.push(denialEntry(d?.tool_name || d?.tool, d?.tool_input ?? d?.input));
     }
+  }
+  const qu = out.terminal?.usage;
+  if (qu && typeof qu === 'object') {
+    out.usage = deriveTotal({
+      source: 'qwen.result', observed: 'final',
+      input_tokens: qu.input_tokens ?? qu.inputTokens ?? null,
+      output_tokens: qu.output_tokens ?? qu.outputTokens ?? null,
+      cache_read_tokens: qu.cache_read_tokens ?? qu.cacheReadTokens ?? qu.cache_read_input_tokens ?? null,
+      total_tokens: qu.total_tokens ?? qu.totalTokens ?? null,
+      model_requests: qu.model_requests ?? qu.modelRequestCount ?? null,
+    });
   }
   return out;
 }
@@ -343,6 +402,7 @@ export function buildResult({ job, parsed, status, error }) {
     events_log: path.join(job.dir, job.kind === 'zcode' ? 'events.jsonl' : 'stdout.log'),
     stderr_log: path.join(job.dir, 'stderr.log'),
   };
+  result.usage = parsed?.usage ?? null;
   if (parsed?.structuredOutput) result.structured_output = parsed.structuredOutput;
   if (parsed?.projectionStatus) result.projection_status = parsed.projectionStatus;
   if (parsed?.denials?.length) {

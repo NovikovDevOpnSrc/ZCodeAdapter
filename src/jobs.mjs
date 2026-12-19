@@ -509,6 +509,56 @@ function capEventLog(meta) {
   } catch { /* keep full log on failure */ }
 }
 
+function stoppedByOf(status, error, parsed) {
+  if (status === 'cancelled') return 'cancel';
+  if (status === 'timeout') {
+    if (/token budget/i.test(error || '')) return 'token_budget';
+    if (/tool.?call/i.test(error || '')) return 'tool_calls';
+    return 'deadline';
+  }
+  if (status === 'failed') return 'error';
+  if (status === 'done' || status === 'blocked') return parsed?.terminal ? 'result' : null;
+  return null;
+}
+
+function appendUsageJournal(meta) {
+  try {
+    const level = meta.model && meta.model.includes('$') ? meta.model.split('$').pop() : null;
+    const line = {
+      ts: meta.endedAt, job_id: meta.id, kind: meta.kind, status: meta.status,
+      model: meta.model ?? null, reasoning_level: level, mode: meta.mode ?? null,
+      prompt_chars: meta.promptChars ?? (meta.prompt ? meta.prompt.length : 0),
+      queue_ms: meta.queue_ms ?? null, run_ms: meta.run_ms ?? null, stopped_by: meta.stopped_by ?? null,
+      ...(meta.usage || {}),
+    };
+    fs.appendFileSync(path.join(config.stateDir, 'usage.jsonl'), JSON.stringify(line) + '\n');
+  } catch { /* journal is best-effort */ }
+}
+
+export function usageReport({ sinceMs = null, kind = null } = {}) {
+  const file = path.join(config.stateDir, 'usage.jsonl');
+  let lines = [];
+  try { lines = fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { /* no journal yet */ }
+  const cutoff = sinceMs != null ? Date.now() - sinceMs : null;
+  const rows = lines.filter((l) => (cutoff == null || Date.parse(l.ts) >= cutoff) && (!kind || l.kind === kind));
+  const jobs_by_status = {};
+  const totals = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, total_tokens: 0 };
+  const coverage = { final: 0, partial: 0, none: 0 };
+  const runs = [];
+  let model_requests = 0;
+  for (const l of rows) {
+    jobs_by_status[l.status] = (jobs_by_status[l.status] || 0) + 1;
+    for (const f of Object.keys(totals)) totals[f] += l[f] || 0;
+    const o = l.observed || 'none';
+    coverage[o] = (coverage[o] || 0) + 1;
+    model_requests += l.model_requests || 0;
+    if (typeof l.run_ms === 'number') runs.push(l.run_ms);
+  }
+  runs.sort((a, b) => a - b);
+  const pct = (p) => (runs.length ? runs[Math.min(runs.length - 1, Math.floor(p * runs.length))] : null);
+  return { jobs: rows.length, jobs_by_status, totals, model_requests, coverage, run_ms: { p50: pct(0.5), p95: pct(0.95) } };
+}
+
 export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts = {}) {
   let fresh = fs.existsSync(path.join(job.dir, 'meta.json')) ? readMeta(job.id) : job;
   if (TERMINAL.has(fresh.status) && fresh.result) {
@@ -560,6 +610,14 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts
     fresh.status = status;
     fresh.endedAt = new Date().toISOString();
     fresh.sessionId = parsed.sessionId || fresh.sessionId || null;
+    fresh.usage = parsed.usage ?? null;
+    const createdMs = Date.parse(fresh.createdAt || fresh.startedAt);
+    const startedMs = Date.parse(fresh.startedAt);
+    const endedMs = Date.parse(fresh.endedAt);
+    fresh.queue_ms = Math.max(0, (fresh.pid != null ? startedMs : endedMs) - createdMs);
+    fresh.run_ms = fresh.pid != null ? Math.max(0, endedMs - startedMs) : null;
+    fresh.resumed_from = fresh.resume ?? null;
+    fresh.stopped_by = stoppedByOf(status, error, parsed);
     fresh.result = { ...buildResult({ job: fresh, parsed, status, error }), ...extra };
     if (fresh.preset && structured && structured.verdict) {
       const n = Array.isArray(structured.findings) ? structured.findings.length : 0;
@@ -567,6 +625,7 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts
     }
     seedStorageTemplate(fresh);
     writeMeta(fresh);
+    appendUsageJournal(fresh);
     Object.assign(job, fresh);
     try { promoteNextQueued(fresh.kind); } catch (e) { console.error(`promoteNextQueued: ${e?.message || e}`); }
     return fresh.result;
@@ -604,6 +663,7 @@ function spawnWorker(meta) {
   }
   meta.pid = child.pid;
   meta.status = 'running';
+  meta.startedAt = new Date().toISOString();
   meta.timeoutAt = Date.now() + meta.timeoutMs;
   const slimSpec = { ...meta.spec };
   delete slimSpec.args;
@@ -918,13 +978,15 @@ export function startJob(spec) {
     if (!resume) prepareStorageFromTemplate(storageDir);
     jobEnv.ZCODE_STORAGE_DIR = storageDir;
   }
+  const createdAt = new Date().toISOString();
   const meta = {
     id, kind, pid: null, supervisorPid: null, status: 'queued', cwd, mode, model, resume,
     maxTokens, outputSchema, preset,
-    prompt: metaPrompt, promptFile,
-    dir, storageDir, startedAt: new Date().toISOString(),
+    prompt: metaPrompt, promptFile, promptChars: prompt.length,
+    dir, storageDir, createdAt, startedAt: createdAt,
     timeoutAt: Date.now() + timeoutMs,
     timeoutMs, sessionId: null, exitCode: null, exitedAt: null, slot: null,
+    usage: null, queue_ms: null, run_ms: null, resumed_from: resume ?? null, stopped_by: null,
     spec: { cmd, args: effArgs, env: jobEnv, shell, stdinText: effStdin },
   };
   writeMeta(meta);

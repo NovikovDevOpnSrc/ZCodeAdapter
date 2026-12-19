@@ -17,6 +17,19 @@ const base = {
   usage: { total_tokens: 100 },
 };
 
+if (input.includes('FAKE_QWEN_USAGE_FULL')) {
+  process.stdout.write(JSON.stringify({
+    ...base,
+    result: 'ok',
+    usage: { input_tokens: 90, output_tokens: 10, total_tokens: 100, cache_read_tokens: 40, model_requests: 2 },
+  }) + '\n');
+  process.exit(0);
+}
+if (input.includes('FAKE_QWEN_NO_USAGE')) {
+  const { usage, ...noUsage } = base;
+  process.stdout.write(JSON.stringify({ ...noUsage, result: 'ok' }) + '\n');
+  process.exit(0);
+}
 if (input.includes('FAKE_QWEN_DONE_DENY')) {
   process.stdout.write(JSON.stringify({
     ...base,

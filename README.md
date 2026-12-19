@@ -93,6 +93,9 @@ node bin/zcode-adapter.mjs run --prompt "Изучи src" --mode plan --model acc
 node bin/zcode-adapter.mjs doctor
 node bin/zcode-adapter.mjs prune --older-than 7d
 
+:: сводка расхода воркеров (журнал usage.jsonl)
+node bin/zcode-adapter.mjs usage --since 7d --kind zcode --json
+
 :: MCP-сервер (stdio)
 node bin/zcode-adapter.mjs mcp
 ```
@@ -129,6 +132,24 @@ node bin/zcode-adapter.mjs mcp
 ```
 node bin/zcode-adapter.mjs run --preset review --base-ref main --cwd Z:\repo --prompt "обработка ошибок в src/api"
 ```
+
+## Учёт расхода
+Каждая завершённая задача пишет объект `usage` в meta.json и в результат:
+`source` (`zcode.result` | `zcode.session.updated` | `qwen.result` | null),
+`input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`,
+`model_requests`, `observed` (`final` | `partial` | `none`). Итог берётся из
+финальной записи рантайма; при таймауте/отмене/лимите токенов — из промежуточных
+событий ZCode (по одному на запрос), `observed: partial`. Чего нет в событиях —
+`null`, не 0; `cache_read_tokens` учитывается отдельно и никуда не суммируется;
+если итог не отдан, но input и output есть — `total_tokens = input + output`
+(`total_derived: true`). В meta также `queue_ms`, `run_ms`, `resumed_from`,
+`stopped_by` (`result|deadline|token_budget|tool_calls|cancel|error|null`).
+Журнал `<state>/usage.jsonl` — одна строка на завершённую задачу; сводка:
+`zcode-adapter usage [--since 7d] [--kind zcode|qwen] [--json]` (число задач по
+статусам, суммы токенов, охват наблюдения, p50/p95 `run_ms`). Деньги не
+считаются. Расход оркестратора не учитывается — только задачи-воркеры.
+Не проверено: отдаёт ли `resume` usage за текущий запуск или за всю сессию —
+записывается как есть, по сессии не суммируется.
 
 ## Проверка
 ```

@@ -29,6 +29,10 @@ if (prompt.includes('FAKE_JSON_BAD')) {
   out({ type: 'result', sessionId: 'sess_fake', response: 'this is not json', usage: { totalTokens: 5 } });
   process.exit(0);
 }
+if (prompt.includes('FAKE_USAGE_FULL')) {
+  out({ type: 'result', sessionId: 'sess_fake', response: 'full usage ok', usage: { inputTokens: 1200, outputTokens: 300, totalTokens: 1500, cacheReadTokens: 800, modelRequestCount: 2 } });
+  process.exit(0);
+}
 if (prompt.includes('FAKE_USAGE_OVER')) {
   for (const n of [1500, 1500]) {
     out({ type: 'session.updated', payload: { finishReason: 'tool-calls', usage: { totalTokens: n }, durationMs: 100 } });

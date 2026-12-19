@@ -6,7 +6,7 @@ import {
 } from '../src/agents.mjs';
 import { initProviderConfig } from '../src/init.mjs';
 import { runDoctor } from '../src/doctor.mjs';
-import { validateStopSignals } from '../src/jobs.mjs';
+import { validateStopSignals, usageReport } from '../src/jobs.mjs';
 
 validateStopSignals();
 
@@ -28,6 +28,7 @@ Usage:
   zcode-adapter cancel <job_id>               kill a running job
   zcode-adapter jobs [--limit N]              list recent jobs
   zcode-adapter prune [--older-than 7d]       remove finished jobs + logs older than cutoff
+  zcode-adapter usage [--since 7d] [--kind zcode|qwen] [--json]   token usage report from usage.jsonl
   zcode-adapter doctor                        diagnose runtime/login/model/MCP/gitignore
   zcode-adapter init [--model providerId/modelId]  create adapter provider config with default model
   zcode-adapter login [zai|bigmodel] [--browser]   one-time ZCode CLI login (isolated credentials)
@@ -60,6 +61,7 @@ function parseArgs(argv) {
     const key = a.slice(2);
     if (key === 'help') { opts.help = true; continue; }
     if (key === 'browser') { opts.browser = true; continue; }
+    if (key === 'json') { opts.json = true; continue; }
     const val = argv[++i];
     if (val === undefined) throw new Error(`Missing value for --${key}`);
     switch (key) {
@@ -78,6 +80,8 @@ function parseArgs(argv) {
       case 'base-ref': opts.base_ref = val; break;
       case 'model': opts.model = val; break;
       case 'older-than': opts.older_than = val; break;
+      case 'since': opts.since = val; break;
+      case 'kind': opts.kind = val; break;
       case 'tail': opts.tail = Number(val); break;
       case 'limit': opts.limit = Number(val); break;
       default: throw new Error(`Unknown option --${key}`);
@@ -118,6 +122,18 @@ try {
       break;
     case 'jobs': result = listJobs(opts.limit || 20); break;
     case 'prune': result = pruneJobs(parseDuration(opts.older_than || '7d')); break;
+    case 'usage': {
+      if (opts.kind && !['zcode', 'qwen'].includes(opts.kind)) throw new Error('--kind must be zcode or qwen');
+      const rep = usageReport({ sinceMs: opts.since ? parseDuration(opts.since) : null, kind: opts.kind || null });
+      if (opts.json) { result = rep; break; }
+      console.log(`jobs: ${rep.jobs}`);
+      console.log('by status: ' + (Object.entries(rep.jobs_by_status).map(([k, v]) => `${k}=${v}`).join(', ') || '(none)'));
+      console.log(`tokens: total=${rep.totals.total_tokens} input=${rep.totals.input_tokens} output=${rep.totals.output_tokens} cache_read=${rep.totals.cache_read_tokens} model_requests=${rep.model_requests}`);
+      console.log(`coverage: final=${rep.coverage.final} partial=${rep.coverage.partial} none=${rep.coverage.none}`);
+      console.log(`run_ms: p50=${rep.run_ms.p50 ?? 'n/a'} p95=${rep.run_ms.p95 ?? 'n/a'}`);
+      process.exit(0);
+      break;
+    }
     case 'doctor': result = runDoctor(); code = result.ok ? 0 : 1; break;
     case 'init': result = initProviderConfig({ model: opts.model }); break;
     case 'login': code = await loginZcode({ family: args[0] || 'zai', noBrowser: !opts.browser }); break;
