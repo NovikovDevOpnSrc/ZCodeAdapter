@@ -30,10 +30,18 @@ if (prompt.includes('FAKE_JSON_BAD')) {
   process.exit(0);
 }
 if (prompt.includes('FAKE_USAGE_OVER')) {
-  out({ type: 'session.updated', payload: { usage: { totalTokens: 1500 } } });
-  out({ type: 'session.updated', payload: { usage: { totalTokens: 1500 } } });
+  for (const n of [1500, 1500]) {
+    out({ type: 'session.updated', payload: { finishReason: 'tool-calls', usage: { totalTokens: n }, durationMs: 100 } });
+    out({ type: 'session.updated', payload: { usage: { totalTokens: n }, stopReason: 'tool-calls', cacheHit: { hitRate: 0 }, contextWindow: 500000, toolCallCount: 1 } });
+  }
   setInterval(() => {}, 1000);
   await new Promise(() => {});
+}
+if (prompt.includes('FAKE_USAGE_UNDER')) {
+  out({ type: 'session.updated', payload: { finishReason: 'stop', usage: { totalTokens: 13898 }, durationMs: 100 } });
+  out({ type: 'session.updated', payload: { usage: { totalTokens: 13898 }, stopReason: 'stop', cacheHit: { hitRate: 0 }, contextWindow: 500000, toolCallCount: 0 } });
+  out({ type: 'result', sessionId: 'sess_fake', response: 'under budget', usage: { totalTokens: 13898 } });
+  process.exit(0);
 }
 if (prompt.includes('FAKE_INT_SLOW')) {
   const dir = process.env.ZCA_TERM_DIR || process.cwd();

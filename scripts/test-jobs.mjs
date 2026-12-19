@@ -858,6 +858,9 @@ if (process.platform === 'linux') {
   let badBudget = null;
   try { await delegateZcode({ prompt: 'FAKE_OK', max_tokens: 500, timeout_ms: 15000 }); } catch (e) { badBudget = e.message; }
   check('30: max_tokens < 1000 rejected', />= 1000/.test(badBudget || ''), badBudget);
+  const under = await delegateZcode({ prompt: 'FAKE_USAGE_UNDER', mode: 'plan', timeout_ms: 15000, max_tokens: 20000 });
+  check('30: one request 13898 under 20000 not stopped', under.status === 'done', under.status);
+  check('30: under-budget tokens real', under.tokens === 13898, String(under.tokens));
 }
 
 // 31. stop-signal ladder (B, linux): SIGINT cleanup, ignore -> dead
@@ -899,18 +902,20 @@ if (process.platform === 'linux') {
   fs.rmSync(repo32, { recursive: true, force: true });
 }
 
-// 33. token accumulation from session.updated (item 2)
+// 33. token accumulation: real runtime emits TWO session.updated per request (G1)
 {
   const { parseZcodeEvents } = await import('../src/extract.mjs');
   const ev33 = path.join(process.env.ZCODE_ADAPTER_STATE, 'ev33.jsonl');
-  fs.writeFileSync(ev33, [
-    JSON.stringify({ type: 'session.updated', payload: { usage: { totalTokens: 13913 } } }),
-    JSON.stringify({ type: 'session.updated', payload: { usage: { totalTokens: 13943 } } }),
-  ].join('\n') + '\n');
-  const p33 = parseZcodeEvents(ev33);
-  check('33: session.updated usage summed', p33.tokens === 27856, String(p33.tokens));
-  fs.writeFileSync(ev33, JSON.stringify({ type: 'result', usage: { totalTokens: 27856 } }) + '\n');
-  check('33: result usage final', parseZcodeEvents(ev33).tokens === 27856);
+  const pair = (n) => [
+    JSON.stringify({ type: 'session.updated', payload: { finishReason: 'tool-calls', usage: { totalTokens: n }, durationMs: 100 } }),
+    JSON.stringify({ type: 'session.updated', payload: { usage: { totalTokens: n }, stopReason: 'tool-calls', cacheHit: { hitRate: 0 }, contextWindow: 500000, toolCallCount: 1 } }),
+  ];
+  fs.writeFileSync(ev33, [...pair(13913), ...pair(13943)].join('\n') + '\n');
+  check('33: two requests (4 events) sum once per request = 27856', parseZcodeEvents(ev33).tokens === 27856, String(parseZcodeEvents(ev33).tokens));
+  fs.writeFileSync(ev33, pair(13898).join('\n') + '\n');
+  check('33: one request (2 events) = 13898 not 27796', parseZcodeEvents(ev33).tokens === 13898, String(parseZcodeEvents(ev33).tokens));
+  fs.writeFileSync(ev33, [...pair(13913), ...pair(13943), JSON.stringify({ type: 'result', usage: { totalTokens: 27856 } })].join('\n') + '\n');
+  check('33: result usage final priority', parseZcodeEvents(ev33).tokens === 27856);
 }
 
 // 34. guard takeover atomicity (item 3): dead guard reacquired, no stale left

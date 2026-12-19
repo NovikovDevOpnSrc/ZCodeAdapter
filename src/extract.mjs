@@ -73,6 +73,7 @@ export function parseZcodeEvents(eventsPath) {
   const requested = new Map();
   const lines = fs.readFileSync(eventsPath, 'utf8').split('\n');
   let usageSum = 0;
+  let usageFallback = 0;
   let usageFinal = null;
   for (const line of lines) {
     const t = line.trim();
@@ -83,7 +84,12 @@ export function parseZcodeEvents(eventsPath) {
     out.sessionId ||= findSessionId(ev);
     const p = ev?.payload;
     if (ev?.type === 'session.updated' && p?.usage?.totalTokens != null) {
-      usageSum += p.usage.totalTokens;
+      // The runtime emits TWO session.updated per model request with identical
+      // usage: provider-response completion (finishReason) and assistant-message
+      // completion (cacheHit). Count once per request via the cacheHit event;
+      // fall back to plain usage events only when no cacheHit event is present.
+      if (p.cacheHit !== undefined) usageSum += p.usage.totalTokens;
+      else usageFallback += p.usage.totalTokens;
     }
     if (ev?.type === 'result' || ev?.type === 'turn.completed') {
       const ft = findTokens(ev) ?? p?.usage?.totalTokens ?? null;
@@ -104,7 +110,7 @@ export function parseZcodeEvents(eventsPath) {
       if (ev.structured_output && typeof ev.structured_output === 'object') out.structuredOutput = ev.structured_output;
     }
   }
-  out.tokens = usageFinal != null ? usageFinal : (usageSum > 0 ? usageSum : null);
+  out.tokens = usageFinal != null ? usageFinal : (usageSum > 0 ? usageSum : (usageFallback > 0 ? usageFallback : null));
   return out;
 }
 
