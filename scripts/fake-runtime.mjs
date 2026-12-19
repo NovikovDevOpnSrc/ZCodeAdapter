@@ -30,8 +30,8 @@ if (prompt.includes('FAKE_JSON_BAD')) {
   process.exit(0);
 }
 if (prompt.includes('FAKE_USAGE_OVER')) {
-  out({ type: 'assistant', message: { content: [{ type: 'text', text: 'working' }] }, usage: { totalTokens: 1500 } });
-  out({ type: 'assistant', message: { content: [{ type: 'text', text: 'more' }] }, usage: { totalTokens: 3000 } });
+  out({ type: 'session.updated', payload: { usage: { totalTokens: 1500 } } });
+  out({ type: 'session.updated', payload: { usage: { totalTokens: 1500 } } });
   setInterval(() => {}, 1000);
   await new Promise(() => {});
 }

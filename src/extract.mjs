@@ -72,6 +72,8 @@ export function parseZcodeEvents(eventsPath) {
   if (!fs.existsSync(eventsPath)) return out;
   const requested = new Map();
   const lines = fs.readFileSync(eventsPath, 'utf8').split('\n');
+  let usageSum = 0;
+  let usageFinal = null;
   for (const line of lines) {
     const t = line.trim();
     if (!t) continue;
@@ -79,9 +81,14 @@ export function parseZcodeEvents(eventsPath) {
     try { ev = JSON.parse(t); } catch { continue; }
     out.eventCount++;
     out.sessionId ||= findSessionId(ev);
-    const tk = findTokens(ev);
-    if (tk != null) out.tokens = Math.max(out.tokens ?? 0, tk);
     const p = ev?.payload;
+    if (ev?.type === 'session.updated' && p?.usage?.totalTokens != null) {
+      usageSum += p.usage.totalTokens;
+    }
+    if (ev?.type === 'result' || ev?.type === 'turn.completed') {
+      const ft = findTokens(ev) ?? p?.usage?.totalTokens ?? null;
+      if (ft != null) usageFinal = ft;
+    }
     if (ev?.type === 'permission.requested' && p) {
       requested.set(p.requestId, { tool: p.toolName, input: p.input });
     } else if (ev?.type === 'permission.resolved' && p) {
@@ -97,6 +104,7 @@ export function parseZcodeEvents(eventsPath) {
       if (ev.structured_output && typeof ev.structured_output === 'object') out.structuredOutput = ev.structured_output;
     }
   }
+  out.tokens = usageFinal != null ? usageFinal : (usageSum > 0 ? usageSum : null);
   return out;
 }
 
