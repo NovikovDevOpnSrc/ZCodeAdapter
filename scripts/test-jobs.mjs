@@ -1285,6 +1285,19 @@ if (process.platform === 'linux') {
   check('46: CLI kind filter', repQ46 && repQ46.jobs === jq.length && repQ46.totals?.total_tokens === jq.reduce((a, l) => a + (l.total_tokens || 0), 0), JSON.stringify(repQ46?.totals));
 }
 
+// 47. structured_output cap: shrink arrays, full object on disk (round 15 item 2)
+{
+  const schema47 = { type: 'object', properties: { verdict: { type: 'string' }, findings: { type: 'array', items: { type: 'object' } } }, required: ['verdict'] };
+  const big = await delegateZcode({ prompt: 'FAKE_BIG_STRUCT', mode: 'plan', output_schema: schema47, timeout_ms: 20000 });
+  check('47: big struct done (schema validated on full)', big.status === 'done', big.status + ' ' + (big.error || ''));
+  check('47: findings truncated with marker', Array.isArray(big.structured_output?.findings) && big.structured_output.findings.length < 400 && big.structured_output.findings_truncated?.total === 400 && big.structured_output.findings_truncated?.shown === big.structured_output.findings.length, JSON.stringify(big.structured_output?.findings_truncated));
+  const fullFile47 = path.join(jobsDir(), big.job_id, 'structured-output.json');
+  check('47: full object on disk', fs.existsSync(fullFile47) && JSON.parse(fs.readFileSync(fullFile47, 'utf8')).findings.length === 400);
+  check('47: result within cap', JSON.stringify(big.structured_output).length <= 16000, String(JSON.stringify(big.structured_output).length));
+  const obj = await delegateZcode({ prompt: 'FAKE_BIG_OBJ', mode: 'plan', output_schema: { type: 'object', properties: { verdict: { type: 'string' } }, required: ['verdict'] }, timeout_ms: 20000 });
+  check('47: unshrinkable → null + path', obj.status === 'done' && obj.structured_output === null && typeof obj.structured_output_path === 'string' && fs.existsSync(obj.structured_output_path), JSON.stringify({ s: obj.structured_output, p: obj.structured_output_path }));
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

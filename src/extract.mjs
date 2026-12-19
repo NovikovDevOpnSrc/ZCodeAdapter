@@ -404,6 +404,10 @@ export function buildResult({ job, parsed, status, error }) {
   };
   result.usage = parsed?.usage ?? null;
   if (parsed?.structuredOutput) result.structured_output = parsed.structuredOutput;
+  if (parsed?.structuredOutputPath) {
+    result.structured_output = parsed.structuredOutput ?? null;
+    result.structured_output_path = parsed.structuredOutputPath;
+  }
   if (parsed?.projectionStatus) result.projection_status = parsed.projectionStatus;
   if (parsed?.denials?.length) {
     result.permission_denials = parsed.denials;

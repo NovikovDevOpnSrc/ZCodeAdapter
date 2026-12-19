@@ -509,6 +509,33 @@ function capEventLog(meta) {
   } catch { /* keep full log on failure */ }
 }
 
+function structuredMaxChars() {
+  const n = Number(process.env.ZCODE_ADAPTER_STRUCTURED_MAX_CHARS || 16000);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 16000;
+}
+
+// Shrink array fields (first elements kept) until the JSON fits the cap;
+// each reduced array gets <field>_truncated {shown, total}. Returns null when
+// nothing can be reduced enough — the full object stays on disk.
+function shrinkStructured(obj, cap) {
+  const clone = JSON.parse(JSON.stringify(obj));
+  const arrays = Object.keys(clone).filter((k) => Array.isArray(clone[k]) && clone[k].length > 0);
+  const totals = {};
+  for (const k of arrays) totals[k] = clone[k].length;
+  const markers = {};
+  const size = () => JSON.stringify({ ...clone, ...markers }).length;
+  let guard = 100000;
+  while (size() > cap && guard-- > 0) {
+    let best = null;
+    for (const k of arrays) if (clone[k].length > 0 && (best == null || clone[k].length > clone[best].length)) best = k;
+    if (best == null) break;
+    clone[best].pop();
+    markers[best + '_truncated'] = { shown: clone[best].length, total: totals[best] };
+  }
+  if (size() > cap) return null;
+  return { ...clone, ...markers };
+}
+
 function stoppedByOf(status, error, parsed) {
   if (status === 'cancelled') return 'cancel';
   if (status === 'timeout') {
@@ -605,6 +632,15 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts
         }
       }
     }
+    if (structured) {
+      const cap = structuredMaxChars();
+      if (JSON.stringify(structured).length > cap) {
+        const fullFile = path.join(fresh.dir, 'structured-output.json');
+        try { fs.writeFileSync(fullFile, JSON.stringify(structured, null, 2)); } catch { /* best-effort */ }
+        parsed.structuredOutputPath = fullFile;
+        structured = shrinkStructured(structured, cap);
+      }
+    }
     parsed.structuredOutput = structured;
     releaseSlot(fresh);
     fresh.status = status;
@@ -620,7 +656,7 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts
     fresh.stopped_by = stoppedByOf(status, error, parsed);
     fresh.result = { ...buildResult({ job: fresh, parsed, status, error }), ...extra };
     if (fresh.preset && structured && structured.verdict) {
-      const n = Array.isArray(structured.findings) ? structured.findings.length : 0;
+      const n = structured.findings_truncated?.total ?? (Array.isArray(structured.findings) ? structured.findings.length : 0);
       fresh.result.summary = `${structured.verdict}: ${n} finding(s)`;
     }
     seedStorageTemplate(fresh);

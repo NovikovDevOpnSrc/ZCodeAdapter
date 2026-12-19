@@ -116,6 +116,7 @@ node bin/zcode-adapter.mjs mcp
 | `QWEN_ADAPTER_APPROVAL_MODE` | `auto` |
 | `ZCODE_ADAPTER_TIMEOUT_MS` | `600000` |
 | `ZCODE_ADAPTER_SUMMARY_CHARS` | `2000` |
+| `ZCODE_ADAPTER_STRUCTURED_MAX_CHARS` | `16000` — предел `structured_output` в результате; полный объект сверх предела сохраняется в `structured-output.json` каталога задачи |
 | `ZCODE_ADAPTER_MAX_CONCURRENT` | `2` (параллельных ZCode-задач; остальные queued). Storage/provider-конфиг у задач свои, лимит защищает от конкуренции за квоту тарифа и общие ресурсы рантайма — поднимайте осознанно |
 | `ZCODE_ADAPTER_RUN_WAIT_MS` | `25000` (ожидание MCP `*_run` до возврата running+job_id) |
 | `ZCODE_ADAPTER_TOOLSEARCH_MODE` | `native` (auto|native|local|off для воркеров ZCode) |
