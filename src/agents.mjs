@@ -8,7 +8,7 @@ import { buildPresetPrompt, schemaInstruction, validateMaxTokens, REVIEW_SCHEMA 
 import { checkSchema } from './schema.mjs';
 
 function assertSchema(schema) {
-  if (!schema) return;
+  if (schema == null) return;
   const err = checkSchema(schema);
   if (err) throw new Error(`output_schema invalid: ${err}`);
 }

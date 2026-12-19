@@ -11,7 +11,7 @@ process.env.ZCODE_ADAPTER_STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-tes
 process.env.ZCODE_ADAPTER_MAX_CONCURRENT = '1';
 process.env.ZCODE_ADAPTER_TEST_SLOT_DELAY = '1';
 
-const { delegateZcode, startZcode, pollJob, cancelJob, pruneJobs } = await import('../src/agents.mjs');
+const { delegateZcode, delegateQwen, startZcode, pollJob, cancelJob, pruneJobs } = await import('../src/agents.mjs');
 const { jobsDir } = await import('../src/config.mjs');
 const TERM = new Set(['done', 'failed', 'timeout', 'cancelled', 'blocked']);
 function alivePid(pid) {
