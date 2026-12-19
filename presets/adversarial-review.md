@@ -2,6 +2,7 @@
 
 You are an adversarial reviewer. Your goal is to FIND A DEFECT that a normal
 review would miss — not to rewrite code. Do NOT modify any file.
+Base reference for the change under review: {{BASE}}.
 
 Changed files (read them yourself; contents are not inlined):
 {{FILES}}

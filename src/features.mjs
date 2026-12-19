@@ -72,13 +72,21 @@ export function changedFiles(cwd, baseRef) {
 export function buildPresetPrompt(opts, cwd) {
   const preset = opts.preset;
   if (!PRESETS.includes(preset)) throw new Error(`preset must be one of ${PRESETS.join('|')}`);
-  const files = changedFiles(cwd, opts.base_ref);
+  const all = changedFiles(cwd, opts.base_ref);
+  const truncated = all.length > MAX_REVIEW_FILES;
+  const files = all.slice(0, MAX_REVIEW_FILES);
+  const base = (opts.base_ref != null && opts.base_ref !== '')
+    ? String(opts.base_ref)
+    : 'uncommitted changes relative to HEAD';
   const tplPath = path.join(adapterRoot, 'presets', `${preset}.md`);
   const tpl = fs.readFileSync(tplPath, 'utf8');
+  const fileList = files.map((f) => `- ${f}`).join('\n') + (truncated ? `\n… (${all.length - MAX_REVIEW_FILES} more files truncated)` : '');
+  const scope = (opts.prompt && opts.prompt.trim()) || '(no extra focus; review the whole change)';
   const prompt = tpl
-    .replace('{{FILES}}', files.map((f) => `- ${f}`).join('\n'))
-    .replace('{{SCOPE}}', (opts.prompt && opts.prompt.trim()) || '(no extra focus; review the whole change)');
-  return { prompt, files };
+    .replace('{{FILES}}', () => fileList)
+    .replace('{{SCOPE}}', () => scope)
+    .replace('{{BASE}}', () => base);
+  return { prompt, files, truncated, total: all.length };
 }
 
 export function schemaInstruction(schema) {
