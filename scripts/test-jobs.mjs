@@ -524,8 +524,10 @@ check('stress: no slot dir left', !fs.existsSync(path.join(process.env.ZCODE_ADA
   const sorted = [...stressDurations].sort((a, b) => a - b);
   const p95 = sorted[Math.floor(sorted.length * 0.95)] || 0;
   const maxLife = sorted[sorted.length - 1] || 0;
-  check('stress: job lifetime p95 < 6s', p95 < 6000, `p95=${p95}ms`);
-  check('stress: job lifetime max < 20s', maxLife < 20000, `max=${maxLife}ms`);
+  const p95Limit = process.platform === 'linux' ? 4000 : 6000;
+  const maxLimit = process.platform === 'linux' ? 10000 : 20000;
+  check(`stress: job lifetime p95 < ${p95Limit}ms`, p95 < p95Limit, `p95=${p95}ms`);
+  check(`stress: job lifetime max < ${maxLimit}ms`, maxLife < maxLimit, `max=${maxLife}ms`);
 }
 
 // 17d. cancel queued job racing promotion: no worker may run after cancel
@@ -876,6 +878,133 @@ if (process.platform === 'linux') {
   delete process.env.ZCODE_ADAPTER_STOP_SIGNALS;
   delete process.env.ZCA_TERM_DIR;
   fs.rmSync(termDir31, { recursive: true, force: true });
+}
+
+// 32. base_ref injection / unknown ref (item 1)
+{
+  const F = await import('../src/features.mjs');
+  const repo32 = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-inj-'));
+  const g32 = (a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: repo32, encoding: 'utf8', windowsHide: true });
+  g32(['init', '-q']); fs.writeFileSync(path.join(repo32, 'a.txt'), 'base\n'); g32(['add', '-A']); g32(['commit', '-qm', 'i']);
+  fs.writeFileSync(path.join(repo32, 'a.txt'), 'changed\n');
+  const outside = path.join(os.tmpdir(), 'zca-inj-outside.txt');
+  try { fs.rmSync(outside); } catch {}
+  let injErr = null;
+  try { F.buildPresetPrompt({ preset: 'review', base_ref: '--output=' + outside.split(path.sep).join('/'), prompt: 'x' }, repo32); } catch (e) { injErr = e.message; }
+  check('32: --output base_ref rejected', /must not start with '-'/.test(injErr || ''), injErr);
+  check('32: outside file not created', !fs.existsSync(outside));
+  let refErr = null;
+  try { F.buildPresetPrompt({ preset: 'review', base_ref: 'no-such-ref-xyz', prompt: 'x' }, repo32); } catch (e) { refErr = e.message; }
+  check('32: unknown ref error includes git text', /git .*failed/.test(refErr || '') && /no-such-ref-xyz|unknown revision|bad revision/i.test(refErr || ''), refErr);
+  fs.rmSync(repo32, { recursive: true, force: true });
+}
+
+// 33. token accumulation from session.updated (item 2)
+{
+  const { parseZcodeEvents } = await import('../src/extract.mjs');
+  const ev33 = path.join(process.env.ZCODE_ADAPTER_STATE, 'ev33.jsonl');
+  fs.writeFileSync(ev33, [
+    JSON.stringify({ type: 'session.updated', payload: { usage: { totalTokens: 13913 } } }),
+    JSON.stringify({ type: 'session.updated', payload: { usage: { totalTokens: 13943 } } }),
+  ].join('\n') + '\n');
+  const p33 = parseZcodeEvents(ev33);
+  check('33: session.updated usage summed', p33.tokens === 27856, String(p33.tokens));
+  fs.writeFileSync(ev33, JSON.stringify({ type: 'result', usage: { totalTokens: 27856 } }) + '\n');
+  check('33: result usage final', parseZcodeEvents(ev33).tokens === 27856);
+}
+
+// 34. guard takeover atomicity (item 3): dead guard reacquired, no stale left
+{
+  const locks34 = path.join(process.env.ZCODE_ADAPTER_STATE, 'locks');
+  fs.mkdirSync(locks34, { recursive: true });
+  const g34 = path.join(locks34, 'unit-0.guard');
+  fs.mkdirSync(g34, { recursive: true });
+  fs.writeFileSync(path.join(g34, 'owner.json'), JSON.stringify({ pid: 999999 }));
+  const got34 = J.acquireSlotGuard('unit', 0, 1000);
+  check('34: dead guard reacquired', got34 === true);
+  const own34 = JSON.parse(fs.readFileSync(path.join(g34, 'owner.json'), 'utf8'));
+  check('34: guard owner is us', own34.pid === process.pid, String(own34.pid));
+  J.releaseSlotGuard('unit', 0);
+  check('34: no stale guard leftovers', !fs.readdirSync(locks34).some((n) => n.includes('.stale-')));
+}
+
+// 35. stop-signal ladder variants (item 4, linux)
+if (process.platform === 'linux') {
+  const termDir35 = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-lad-'));
+  process.env.ZCA_TERM_DIR = termDir35;
+  const runLadder = async (ladder, marker) => {
+    process.env.ZCODE_ADAPTER_STOP_SIGNALS = ladder;
+    const j = startZcode({ prompt: marker, mode: 'plan', timeout_ms: 60000 });
+    await sleep(600);
+    const t = Date.now();
+    let res;
+    try { res = cancelJob(j.job_id); } catch (e) { res = { error: e.message }; }
+    const ms = Date.now() - t;
+    await sleep(300);
+    const m = metaOf(j.job_id);
+    const cleaned = fs.existsSync(path.join(termDir35, 'int-cleaned'));
+    for (const n of ['int-ran', 'int-cleaned']) { try { fs.rmSync(path.join(termDir35, n)); } catch {} }
+    return { res, ms, cleaned, dead: !alivePid(m.pid), jobId: j.job_id };
+  };
+  const a35 = await runLadder('sigint,sigterm,sigkill', 'FAKE_INT_SLOW');
+  check('35: full ladder cleans + cancelled', a35.res.status === 'cancelled' && a35.cleaned && a35.dead, `${a35.res.status} cleaned=${a35.cleaned}`);
+  const b35 = await runLadder('sigint', 'FAKE_INT_SLOW');
+  check('35: sigint-only confirmed true (sigkill appended)', b35.res.status === 'cancelled' && b35.cleaned && b35.res.kill_confirmed !== false, `${b35.res.status} conf=${b35.res.kill_confirmed}`);
+  const c35 = await runLadder('sigint,sigterm,sigkill', 'FAKE_INT_IGNORE');
+  check('35: ignore-all dead via sigkill', c35.res.status === 'cancelled' && c35.dead, `${c35.res.status} dead=${c35.dead}`);
+  const d35 = await runLadder('sigfoo,sigterm,sigkill', 'FAKE_INT_IGNORE');
+  check('35: unknown signal rejected', /unknown signal 'sigfoo'/.test(d35.res.error || ''), d35.res.error);
+  const m35 = metaOf(d35.jobId);
+  if (m35.pid && alivePid(m35.pid)) { try { process.kill(m35.pid, 'SIGKILL'); } catch {} }
+  delete process.env.ZCODE_ADAPTER_STOP_SIGNALS;
+  delete process.env.ZCA_TERM_DIR;
+  fs.rmSync(termDir35, { recursive: true, force: true });
+}
+
+// 36. schema acceptance + extractJson (item 5)
+{
+  const S = await import('../src/schema.mjs');
+  check('36: unknown type rejected', /unknown type 'strng'/.test(S.checkSchema({ type: 'strng' }) || ''));
+  check('36: anyOf rejected', /unsupported keyword 'anyOf'/.test(S.checkSchema({ anyOf: [] }) || ''));
+  check('36: minimum rejected', /unsupported keyword 'minimum'/.test(S.checkSchema({ type: 'number', minimum: 0 }) || ''));
+  check('36: boolean schema rejected', /boolean schemas/.test(S.checkSchema(false) || ''));
+  check('36: valid review schema ok', S.checkSchema((await import('../src/features.mjs')).REVIEW_SCHEMA) === null);
+  check('36: extractJson top-level array', JSON.stringify(S.extractJson('Here: [{"a":1},{"a":2}] done')) === '[{"a":1},{"a":2}]');
+  const twoFences = 'Example:\n```json\n{"x":1}\n```\nFinal:\n```json\n{"y":2}\n```';
+  check('36: extractJson takes last fence', JSON.stringify(S.extractJson(twoFences)) === '{"y":2}');
+  let specErr = null;
+  try { await delegateZcode({ prompt: 'FAKE_OK', output_schema: { type: 'strng' }, timeout_ms: 15000 }); } catch (e) { specErr = e.message; }
+  check('36: bad schema rejected at acceptance', /output_schema invalid/.test(specErr || ''), specErr);
+}
+
+// 37. presets: $& filename, rename, base_ref in prompt (item 6)
+{
+  const F = await import('../src/features.mjs');
+  const repo37 = fs.mkdtempSync(path.join(os.tmpdir(), 'zca-pre-'));
+  const g37 = (a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: repo37, encoding: 'utf8', windowsHide: true });
+  g37(['init', '-q']);
+  fs.writeFileSync(path.join(repo37, 'old.txt'), 'x\n'); g37(['add', '-A']); g37(['commit', '-qm', 'i']);
+  fs.writeFileSync(path.join(repo37, 'a$&b.txt'), 'y\n');
+  g37(['mv', 'old.txt', 'new.txt']);
+  const b37 = F.buildPresetPrompt({ preset: 'review', prompt: 'focus' }, repo37);
+  check('37: $& filename intact', b37.prompt.includes('a$&b.txt'), b37.prompt.slice(0, 200));
+  check('37: renamed file listed', b37.files.includes('new.txt'), JSON.stringify(b37.files));
+  check('37: working-tree base label', /uncommitted changes relative to HEAD/.test(b37.prompt));
+  g37(['add', '-A']); g37(['commit', '-qm', 'c']);
+  const b37r = F.buildPresetPrompt({ preset: 'review', base_ref: 'HEAD~1', prompt: 'focus' }, repo37);
+  check('37: base_ref in prompt', b37r.prompt.includes('HEAD~1'));
+  fs.rmSync(repo37, { recursive: true, force: true });
+}
+
+// 38. Qwen schema via @path file (item 7)
+{
+  const big = { type: 'object', properties: { big: { type: 'string', description: 'x'.repeat(40000) } } };
+  const j38 = J.startJob({ kind: 'qwen', cmd: process.execPath, args: [process.execPath, '-e', '0', '--json-schema', JSON.stringify(big)], cwd: process.cwd(), env: {}, prompt: 'p', mode: 'plan', timeoutMs: 15000, outputSchema: big, detach: false });
+  const m38 = metaOf(j38.job_id);
+  const schemaFile38 = path.join(m38.dir, 'output-schema.json');
+  check('38: schema file written in task dir', fs.existsSync(schemaFile38));
+  check('38: schema file content matches', fs.existsSync(schemaFile38) && JSON.stringify(JSON.parse(fs.readFileSync(schemaFile38, 'utf8'))) === JSON.stringify(big));
+  try { cancelJob(j38.job_id); } catch {}
 }
 
 // 10. model$level parsing

@@ -117,7 +117,7 @@ node bin/zcode-adapter.mjs mcp
 | `ZCODE_ADAPTER_RUN_WAIT_MS` | `25000` (ожидание MCP `*_run` до возврата running+job_id) |
 | `ZCODE_ADAPTER_TOOLSEARCH_MODE` | `native` (auto|native|local|off для воркеров ZCode) |
 | `ZCODE_ADAPTER_KILL_GRACE_MS` | `5000` — выдержка между этапами остановки воркера (дедлайн/отмена), POSIX. Конечное число 0–60000; пустая/пробельная строка = «не задано» → 5000; явный `0` → 0; мусор/отрицательное/>60000 → 5000. На Windows мягкой остановки нет: `taskkill /F` убивает сразу, выдержка не применяется |
-| `ZCODE_ADAPTER_STOP_SIGNALS` | `sigterm,sigkill` — лестница сигналов остановки (POSIX, opt-in), напр. `sigint,sigterm,sigkill`. Каждый этап ждёт `KILL_GRACE_MS`; если процесс вышел — остальные не шлются. Реакция реальных рантаймов на SIGINT не проверена. На Windows не применяется |
+| `ZCODE_ADAPTER_STOP_SIGNALS` | `sigterm,sigkill` — лестница сигналов остановки (POSIX, opt-in), напр. `sigint,sigterm,sigkill`. Допустимы только sigint/sigterm/sigkill; неизвестное имя — ошибка при старте сервера. `sigkill` всегда добавляется последним; короткое ожидание 1с только после sigkill, остальные этапы ждут `KILL_GRACE_MS`. Для воркера, игнорирующего все сигналы, 3 этапа дают отмену до ~2·KILL_GRACE_MS+1с (при 5000 ≈ 11с, при больших выдержках дольше). Реакция реальных рантаймов на SIGINT не проверена. На Windows не применяется (taskkill /F) |
 
 ## Возможности делегирования
 Параметры `zcode_run`/`zcode_start`/`qwen_run`/`qwen_start` (и CLI `run`/`start`/`qwen-run`/`qwen-start`):
