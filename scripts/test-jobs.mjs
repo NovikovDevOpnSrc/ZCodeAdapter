@@ -1502,6 +1502,18 @@ if (process.platform === 'linux') {
   fs.rmSync(repo52, { recursive: true, force: true });
 }
 
+// 53. usage journal carries resumed_from (round 16 K4)
+{
+  const r53 = await delegateZcode({ prompt: 'FAKE_OK', mode: 'plan', resume: 'sess_resume_k4', timeout_ms: 15000 });
+  const jfile53 = path.join(process.env.ZCODE_ADAPTER_STATE, 'usage.jsonl');
+  const lines53 = fs.readFileSync(jfile53, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const l53 = lines53.find((l) => l.job_id === r53.job_id);
+  check('53: journal resumed_from set', l53?.resumed_from === 'sess_resume_k4', JSON.stringify(l53?.resumed_from));
+  check('53: journal without resume → null', lines53.some((l) => l.kind === 'zcode' && l.resumed_from === null));
+  const rep53 = J.usageReport({});
+  check('53: usageReport resumed_jobs', rep53.resumed_jobs >= 1, JSON.stringify(rep53.resumed_jobs));
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

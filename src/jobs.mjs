@@ -626,6 +626,7 @@ function appendUsageJournal(meta) {
       model: meta.model ?? null, reasoning_level: level, mode: meta.mode ?? null,
       prompt_chars: meta.promptChars ?? (meta.prompt ? meta.prompt.length : 0),
       queue_ms: meta.queue_ms ?? null, run_ms: meta.run_ms ?? null, stopped_by: meta.stopped_by ?? null,
+      resumed_from: meta.resumed_from ?? null,
       ...(meta.usage || {}),
     };
     fs.appendFileSync(path.join(config.stateDir, 'usage.jsonl'), JSON.stringify(line) + '\n');
