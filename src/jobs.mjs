@@ -580,19 +580,23 @@ export function shrinkStructured(obj, cap) {
 }
 
 // changed_files is a cwd worktree delta, not proof this worker made the edits:
-// count other adapter jobs in the same cwd whose lifetime overlaps this one.
+// count other adapter jobs in the same cwd whose EXECUTION intervals overlap
+// this one (startedAt..endedAt). Never-started jobs (no pid) are excluded on
+// both sides; a stale running meta (server crash) is capped at timeoutAt so it
+// does not count as running forever.
 function countOverlapJobs(meta) {
+  if (meta.pid == null) return 0;
   let n = 0;
-  const start = Date.parse(meta.createdAt || meta.startedAt);
+  const start = Date.parse(meta.startedAt);
   const end = meta.endedAt ? Date.parse(meta.endedAt) : Date.now();
   try {
     for (const id of fs.readdirSync(jobsDir())) {
       if (id === meta.id) continue;
       let m;
       try { m = readMeta(id); } catch { continue; }
-      if (m.cwd !== meta.cwd) continue;
-      const s = Date.parse(m.createdAt || m.startedAt);
-      const e = m.endedAt ? Date.parse(m.endedAt) : Date.now();
+      if (m.cwd !== meta.cwd || m.pid == null) continue;
+      const s = Date.parse(m.startedAt);
+      const e = m.endedAt ? Date.parse(m.endedAt) : Math.min(Date.now(), m.timeoutAt || Infinity);
       if (s < end && e > start) n++;
     }
   } catch { /* best-effort */ }

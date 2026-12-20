@@ -1456,6 +1456,52 @@ if (process.platform === 'linux') {
   check('51: 200000 short elements shrinks (no guard limit)', !!r51b && r51b.findings_truncated?.total === 200000 && JSON.stringify(r51b).length <= 16000, `${Date.now() - t51b}ms`);
 }
 
+// 52. overlap_jobs: execution intervals only (round 16 K3)
+{
+  const mkRepo52 = (pfx) => {
+    const r = fs.mkdtempSync(path.join(os.tmpdir(), pfx));
+    const g = (a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: r, encoding: 'utf8', windowsHide: true });
+    g(['init', '-q']);
+    fs.writeFileSync(path.join(r, 'base.txt'), 'b\n');
+    g(['add', '-A']); g(['commit', '-qm', 'base']);
+    return r;
+  };
+  const repo52 = mkRepo52('zca-k3-');
+  // created while the previous job runs (queued at one slot), executed strictly sequentially
+  const q1 = startZcode({ prompt: 'FAKE_APPEND seq1', mode: 'yolo', cwd: repo52, timeout_ms: 20000 });
+  const q2 = startZcode({ prompt: 'FAKE_APPEND seq2', mode: 'yolo', cwd: repo52, timeout_ms: 20000 });
+  const q3 = startZcode({ prompt: 'FAKE_APPEND seq3', mode: 'yolo', cwd: repo52, timeout_ms: 20000 });
+  const s1 = await waitTerminal(q1.job_id, 20000);
+  const s2 = await waitTerminal(q2.job_id, 20000);
+  const s3 = await waitTerminal(q3.job_id, 20000);
+  check('52: three sequential (queued creation) → overlap 0 each', [s1, s2, s3].every((r) => r.changed_files?.includes('log.txt') && r.overlap_jobs === 0), JSON.stringify([s1.overlap_jobs, s2.overlap_jobs, s3.overlap_jobs]));
+  process.env.ZCODE_ADAPTER_MAX_CONCURRENT = '2';
+  let ca, cb;
+  try {
+    const a = startZcode({ prompt: 'FAKE_APPEND_SLOW concA', mode: 'yolo', cwd: repo52, timeout_ms: 30000 });
+    await sleep(600);
+    const b = startZcode({ prompt: 'FAKE_APPEND concB', mode: 'yolo', cwd: repo52, timeout_ms: 20000 });
+    cb = await waitTerminal(b.job_id, 15000);
+    ca = await waitTerminal(a.job_id, 15000);
+  } finally { process.env.ZCODE_ADAPTER_MAX_CONCURRENT = '1'; }
+  check('52: two concurrent → overlap 1 each', ca.overlap_jobs === 1 && cb.overlap_jobs === 1, JSON.stringify({ a: ca.overlap_jobs, b: cb.overlap_jobs }));
+  const blocker = startZcode({ prompt: 'FAKE_APPEND_SLOW block', mode: 'yolo', cwd: repo52, timeout_ms: 30000 });
+  await sleep(400);
+  const queued52 = startZcode({ prompt: 'FAKE_APPEND queued', mode: 'yolo', cwd: repo52, timeout_ms: 30000 });
+  const cancQ = cancelJob(queued52.job_id);
+  check('52: cancelled before start → 0', (cancQ.overlap_jobs ?? 0) === 0, JSON.stringify(cancQ.overlap_jobs));
+  await waitTerminal(blocker.job_id, 15000);
+  const staleId = 'zcode-stale-k3';
+  const staleDir = path.join(jobsDir(), staleId);
+  fs.mkdirSync(staleDir, { recursive: true });
+  const past = new Date(Date.now() - 60000).toISOString();
+  fs.writeFileSync(path.join(staleDir, 'meta.json'), JSON.stringify({ id: staleId, kind: 'zcode', status: 'running', cwd: repo52, pid: 999999, startedAt: past, createdAt: past, timeoutAt: Date.now() - 30000, dir: staleDir }));
+  const afterStale = await delegateZcode({ prompt: 'FAKE_APPEND afterStale', mode: 'yolo', cwd: repo52, timeout_ms: 20000 });
+  check('52: stale running past timeoutAt not counted', afterStale.overlap_jobs === 0, JSON.stringify(afterStale.overlap_jobs));
+  fs.rmSync(staleDir, { recursive: true, force: true });
+  fs.rmSync(repo52, { recursive: true, force: true });
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

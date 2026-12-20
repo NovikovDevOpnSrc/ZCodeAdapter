@@ -133,6 +133,16 @@ if (prompt.includes('FAKE_TERM_SLOW')) {
 } else if (prompt.includes('FAKE_RESULT_SLOW')) {
   out({ type: 'result', sessionId: 'sess_fake', response: 'slow exit ok' });
   setTimeout(() => process.exit(0), 900);
+} else if (prompt.includes('FAKE_APPEND_SLOW')) {
+  fs.appendFileSync('log.txt', prompt.slice(-12) + '\n');
+  setTimeout(() => {
+    out({ type: 'result', sessionId: 'sess_fake', response: 'append slow ok' });
+    process.exit(0);
+  }, 3000);
+} else if (prompt.includes('FAKE_APPEND')) {
+  fs.appendFileSync('log.txt', prompt.slice(-12) + '\n');
+  out({ type: 'result', sessionId: 'sess_fake', response: 'append ok', usage: { totalTokens: 2 } });
+  process.exit(0);
 } else if (prompt.includes('FAKE_HANG')) {
   setInterval(() => {}, 1000);
 } else if (prompt.includes('FAKE_SLOW')) {
