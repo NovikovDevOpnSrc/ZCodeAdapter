@@ -640,21 +640,23 @@ export function usageReport({ sinceMs = null, kind = null } = {}) {
   const cutoff = sinceMs != null ? Date.now() - sinceMs : null;
   const rows = lines.filter((l) => (cutoff == null || Date.parse(l.ts) >= cutoff) && (!kind || l.kind === kind));
   const jobs_by_status = {};
-  const totals = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, total_tokens: 0 };
+  const totals = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0, total_tokens: 0 };
   const coverage = { final: 0, partial: 0, none: 0 };
   const runs = [];
   let model_requests = 0;
+  let resumed_jobs = 0;
   for (const l of rows) {
     jobs_by_status[l.status] = (jobs_by_status[l.status] || 0) + 1;
     for (const f of Object.keys(totals)) totals[f] += l[f] || 0;
     const o = l.observed || 'none';
     coverage[o] = (coverage[o] || 0) + 1;
     model_requests += l.model_requests || 0;
+    if (l.resumed_from) resumed_jobs++;
     if (typeof l.run_ms === 'number') runs.push(l.run_ms);
   }
   runs.sort((a, b) => a - b);
   const pct = (p) => (runs.length ? runs[Math.min(runs.length - 1, Math.floor(p * runs.length))] : null);
-  return { jobs: rows.length, jobs_by_status, totals, model_requests, coverage, run_ms: { p50: pct(0.5), p95: pct(0.95) } };
+  return { jobs: rows.length, jobs_by_status, totals, model_requests, resumed_jobs, coverage, run_ms: { p50: pct(0.5), p95: pct(0.95) } };
 }
 
 export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts = {}) {
@@ -739,6 +741,7 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts
     fresh.resumed_from = fresh.resume ?? null;
     fresh.stopped_by = stoppedByOf(status, error, parsed);
     fresh.result = { ...buildResult({ job: fresh, parsed, status, error }), ...extra };
+    if (fresh.kind === 'zcode' && structured && !fresh.preset) fresh.result.summary = '[structured_output]';
     if (fresh.result.changed_files?.length) fresh.result.overlap_jobs = countOverlapJobs(fresh);
     if (fresh.preset && structured && structured.verdict) {
       const n = structured.findings_truncated?.total ?? (Array.isArray(structured.findings) ? structured.findings.length : 0);

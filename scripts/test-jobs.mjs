@@ -1514,6 +1514,29 @@ if (process.platform === 'linux') {
   check('53: usageReport resumed_jobs', rep53.resumed_jobs >= 1, JSON.stringify(rep53.resumed_jobs));
 }
 
+// 54. usage cache_write/reasoning tokens + structured summary marker (round 16 K6)
+{
+  const full54 = await delegateZcode({ prompt: 'FAKE_USAGE_FULL', mode: 'plan', timeout_ms: 15000 });
+  check('54: cache_write/reasoning tokens carried', full54.usage?.cache_write_tokens === 50 && full54.usage?.reasoning_tokens === 20, JSON.stringify(full54.usage));
+  const ok54 = await delegateZcode({ prompt: 'FAKE_OK', mode: 'plan', timeout_ms: 15000 });
+  check('54: absent fields → null', ok54.usage?.cache_write_tokens === null && ok54.usage?.reasoning_tokens === null, JSON.stringify(ok54.usage));
+  const schema54 = { type: 'object', properties: { verdict: { type: 'string' } }, required: ['verdict'] };
+  const st54 = await delegateZcode({ prompt: 'FAKE_JSON_OK', mode: 'plan', output_schema: schema54, timeout_ms: 15000 });
+  check('54: zcode structured summary marker', st54.status === 'done' && st54.summary === '[structured_output]' && st54.structured_output?.verdict === 'approve', JSON.stringify(st54.summary));
+  const noSchema54 = await delegateZcode({ prompt: 'FAKE_JSON_OK', mode: 'plan', timeout_ms: 15000 });
+  check('54: no schema summary untouched', (noSchema54.summary || '').includes('"verdict"'), (noSchema54.summary || '').slice(0, 40));
+  const { config } = await import('../src/config.mjs');
+  const savedQwen54 = config.qwen;
+  config.qwen = { bin: process.execPath, nodeArgs: [path.join(root, 'scripts', 'fake-qwen.mjs')], shell: false };
+  let q54;
+  try {
+    q54 = await delegateQwen({ prompt: 'FAKE_QWEN_STRUCT', approval_mode: 'plan', output_schema: { type: 'object', properties: { verdict: { type: 'string' } }, required: ['verdict'] }, timeout_ms: 20000 });
+  } finally { config.qwen = savedQwen54; }
+  check('54: qwen summary untouched', q54.summary === 'here is the review you asked for', q54.summary);
+  const rep54 = J.usageReport({});
+  check('54: usage totals include new fields', rep54.totals?.cache_write_tokens >= 50 && rep54.totals?.reasoning_tokens >= 20, JSON.stringify(rep54.totals));
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');

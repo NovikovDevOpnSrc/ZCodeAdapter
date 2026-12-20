@@ -30,7 +30,25 @@ if (prompt.includes('FAKE_JSON_BAD')) {
   process.exit(0);
 }
 if (prompt.includes('FAKE_USAGE_FULL')) {
-  out({ type: 'result', sessionId: 'sess_fake', response: 'full usage ok', usage: { inputTokens: 1200, outputTokens: 300, totalTokens: 1500, cacheReadTokens: 800, modelRequestCount: 2 } });
+  out({ type: 'result', sessionId: 'sess_fake', response: 'full usage ok', usage: { inputTokens: 1200, outputTokens: 300, totalTokens: 1500, cacheReadTokens: 800, cacheWriteTokens: 50, reasoningTokens: 20, modelRequestCount: 2 } });
+  process.exit(0);
+}
+if (prompt.includes('FAKE_PLAN_LONG')) {
+  out({ type: 'permission.requested', payload: { requestId: 'rp1', toolCallId: 'tp1', toolName: 'ExitPlanMode', riskLevel: 'low', input: { plan: 'K1-PLAN-MARKER long\n' + 'P'.repeat(20000) } } });
+  out({ type: 'permission.resolved', payload: { requestId: 'rp1', toolCallId: 'tp1', decision: 'deny', reason: 'headless' } });
+  out({ type: 'result', sessionId: 'sess_fake', response: '', projection: { status: 'idle' } });
+  process.exit(0);
+}
+if (prompt.includes('FAKE_PLAN_TEXT')) {
+  out({ type: 'permission.requested', payload: { requestId: 'rp1', toolCallId: 'tp1', toolName: 'ExitPlanMode', riskLevel: 'low', input: { plan: 'K1-PLAN-MARKER with text' } } });
+  out({ type: 'permission.resolved', payload: { requestId: 'rp1', toolCallId: 'tp1', decision: 'deny', reason: 'headless' } });
+  out({ type: 'result', sessionId: 'sess_fake', response: 'text answer with plan', projection: { status: 'idle' } });
+  process.exit(0);
+}
+if (prompt.includes('FAKE_PLAN')) {
+  out({ type: 'permission.requested', payload: { requestId: 'rp1', toolCallId: 'tp1', toolName: 'ExitPlanMode', riskLevel: 'low', input: { plan: '## Context\nK1-PLAN-MARKER test plan body' } } });
+  out({ type: 'permission.resolved', payload: { requestId: 'rp1', toolCallId: 'tp1', decision: 'deny', reason: 'headless' } });
+  out({ type: 'result', sessionId: 'sess_fake', response: '', projection: { status: 'idle' } });
   process.exit(0);
 }
 if (prompt.includes('FAKE_BIG_STRUCT')) {

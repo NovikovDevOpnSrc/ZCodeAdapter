@@ -45,7 +45,7 @@ function findTokens(obj) {
 export const BLOCKED_HINT = 'headless worker cannot obtain permission approvals; rerun with mode=yolo within the task scope, or pre-approve permission rules';
 
 function emptyUsage() {
-  return { source: null, input_tokens: null, output_tokens: null, cache_read_tokens: null, total_tokens: null, model_requests: null, observed: 'none' };
+  return { source: null, input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null, reasoning_tokens: null, total_tokens: null, model_requests: null, observed: 'none' };
 }
 
 function deriveTotal(u) {
@@ -58,7 +58,7 @@ function deriveTotal(u) {
 
 function sumUsageFields(list) {
   const out = {};
-  for (const f of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'totalTokens']) {
+  for (const f of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens', 'totalTokens']) {
     let s = null;
     for (const u of list) if (typeof u[f] === 'number') s = (s ?? 0) + u[f];
     out[f] = s;
@@ -149,6 +149,8 @@ export function parseZcodeEvents(eventsPath) {
       input_tokens: usageFinalObj.inputTokens ?? null,
       output_tokens: usageFinalObj.outputTokens ?? null,
       cache_read_tokens: usageFinalObj.cacheReadTokens ?? null,
+      cache_write_tokens: usageFinalObj.cacheWriteTokens ?? null,
+      reasoning_tokens: usageFinalObj.reasoningTokens ?? null,
       total_tokens: usageFinalObj.totalTokens ?? null,
       model_requests: usageFinalObj.modelRequestCount ?? null,
     });
@@ -159,7 +161,8 @@ export function parseZcodeEvents(eventsPath) {
       out.usage = deriveTotal({
         source: 'zcode.session.updated', observed: 'partial',
         input_tokens: s.inputTokens, output_tokens: s.outputTokens,
-        cache_read_tokens: s.cacheReadTokens, total_tokens: s.totalTokens,
+        cache_read_tokens: s.cacheReadTokens, cache_write_tokens: s.cacheWriteTokens,
+        reasoning_tokens: s.reasoningTokens, total_tokens: s.totalTokens,
         model_requests: list.length,
       });
     }
@@ -221,6 +224,8 @@ export function parseQwenStdout(stdoutPath) {
       input_tokens: qu.input_tokens ?? qu.inputTokens ?? null,
       output_tokens: qu.output_tokens ?? qu.outputTokens ?? null,
       cache_read_tokens: qu.cache_read_tokens ?? qu.cacheReadTokens ?? qu.cache_read_input_tokens ?? null,
+      cache_write_tokens: qu.cache_write_tokens ?? qu.cacheWriteTokens ?? null,
+      reasoning_tokens: qu.reasoning_tokens ?? qu.reasoningTokens ?? null,
       total_tokens: qu.total_tokens ?? qu.totalTokens ?? null,
       model_requests: qu.model_requests ?? qu.modelRequestCount ?? null,
     });
