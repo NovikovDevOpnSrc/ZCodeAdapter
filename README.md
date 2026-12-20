@@ -35,7 +35,11 @@ Flash для дешёвой разведки, 5.4 для сложного); `--t
 `stderr_tail`; воркер остановился на отказе в правах → `blocked` + `permission_denials` (exit CLI 4), закончил с реальным ответом несмотря на отказы → `done` + `permission_denials` + `warnings`; Qwen в `plan` читает только внутри `--cwd`;
 abort Qwen по бюджету (exit 55) → `timeout`.
 Headless-режимы ZCode: `plan` и `yolo` рабочие; `edit` — только правки файлов;
-`build`/`guarded` — всё, что требует права, отклоняется.
+`build`/`guarded` — всё, что требует права, отклоняется. Если задача в `plan`
+требует правок, воркер вернёт план в поле `plan` (полный текст — `plan_path`,
+`plan_truncated` при обрезке; статус `done`, в `warnings` — подсказка);
+применить план можно повторным запуском с `resume=<session_id>` и
+`mode=edit|yolo`.
 ZCode-задачи делят слоты (`ZCODE_ADAPTER_MAX_CONCURRENT`, default 2):
 лишние старты получают статус `queued`; очередь продвигает супервизор
 (detached-задачи имеют дедлайн даже без опросов) и `job_poll`.

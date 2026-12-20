@@ -90,6 +90,7 @@ export function parseZcodeEvents(eventsPath) {
   const out = {
     sessionId: null, terminal: null, terminalError: null, tokens: null, eventCount: 0,
     denials: [], projectionStatus: null, rawText: null, structuredOutput: null, usage: emptyUsage(),
+    plan: null,
   };
   if (!fs.existsSync(eventsPath)) return out;
   const requested = new Map();
@@ -124,6 +125,10 @@ export function parseZcodeEvents(eventsPath) {
     }
     if (ev?.type === 'permission.requested' && p) {
       requested.set(p.requestId, { tool: p.toolName, input: p.input });
+      // Headless denies ExitPlanMode; the plan text lives only in this event.
+      if (p.toolName === 'ExitPlanMode' && typeof p.input?.plan === 'string' && p.input.plan.trim()) {
+        out.plan = p.input.plan;
+      }
     } else if (ev?.type === 'permission.resolved' && p) {
       if (p.decision === 'deny' && out.denials.length < 10) {
         const req = requested.get(p.requestId) || {};
@@ -409,11 +414,20 @@ export function buildResult({ job, parsed, status, error }) {
     result.structured_output_path = parsed.structuredOutputPath;
   }
   if (parsed?.projectionStatus) result.projection_status = parsed.projectionStatus;
+  if (parsed?.plan) {
+    result.plan = parsed.plan;
+    if (parsed.planPath) result.plan_path = parsed.planPath;
+    if (parsed.planTruncated) result.plan_truncated = true;
+  }
   if (parsed?.denials?.length) {
     result.permission_denials = parsed.denials;
     if (status === 'done') {
-      const tools = [...new Set(parsed.denials.map((d) => d.tool))].join(', ');
-      result.warnings = [`${parsed.denials.length} call(s) denied permissions (${tools}); the answer may be incomplete — see permission_denials`];
+      if (parsed.plan) {
+        result.warnings = [`plan ready: worker asked to leave plan mode, which headless denies — apply the plan with a follow-up run using resume=${parsed.sessionId || '<session_id>'} and mode=edit|yolo`];
+      } else {
+        const tools = [...new Set(parsed.denials.map((d) => d.tool))].join(', ');
+        result.warnings = [`${parsed.denials.length} call(s) denied permissions (${tools}); the answer may be incomplete — see permission_denials`];
+      }
     }
   }
   if (status === 'blocked') {

@@ -476,10 +476,12 @@ export function terminalStatus(parsed) {
   if (parsed.terminalError) return { status: 'failed', error: parsed.terminalError };
   const stuckProjection = ['waiting', 'paused', 'running'].includes(parsed.projectionStatus);
   if (parsed.denials?.length) {
-    // Completed with a real answer despite denials → done (answer must not be
-    // lost); stopped on a denial (no answer / stuck projection) → blocked.
+    // Completed with a real answer (or a plan from ExitPlanMode) despite
+    // denials → done (answer/plan must not be lost); stopped on a denial
+    // (no answer, no plan / stuck projection) → blocked.
+    const hasPlan = typeof parsed.plan === 'string' && parsed.plan.trim() !== '';
     const completed = parsed.terminal && !stuckProjection
-      && typeof parsed.rawText === 'string' && parsed.rawText.trim() !== '';
+      && ((typeof parsed.rawText === 'string' && parsed.rawText.trim() !== '') || hasPlan);
     if (!completed) return { status: 'blocked', error: BLOCKED_HINT };
     return { status: 'done', error: null };
   }
@@ -662,6 +664,16 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts
         try { fs.writeFileSync(fullFile, JSON.stringify(structured, null, 2)); } catch { /* best-effort */ }
         parsed.structuredOutputPath = fullFile;
         structured = shrinkStructured(structured, cap);
+      }
+    }
+    if (parsed.plan) {
+      const planFile = path.join(fresh.dir, 'plan.md');
+      try { fs.writeFileSync(planFile, parsed.plan); } catch { /* best-effort */ }
+      parsed.planPath = planFile;
+      const planCap = structuredMaxChars();
+      if (parsed.plan.length > planCap) {
+        parsed.planTruncated = true;
+        parsed.plan = parsed.plan.slice(0, planCap);
       }
     }
     parsed.structuredOutput = structured;

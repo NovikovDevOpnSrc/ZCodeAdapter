@@ -40,12 +40,19 @@
   "usage": { "source": "zcode.result", "observed": "final", "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0, "model_requests": 1 },
   "structured_output": { },
   "structured_output_path": "путь к полному объекту, если сокращён",
+  "plan": "текст плана из ExitPlanMode (только ZCode plan-режим)",
+  "plan_path": "путь к plan.md с полным текстом",
+  "plan_truncated": true,
   "events_log": "путь к NDJSON-логу",
   "stderr_log": "путь к stderr-логу"
 }
 ```
-Новые поля (`usage`, `overlap_jobs`, `structured_output_path`, `warnings`)
-добавлены обратно совместимо: старые потребители result.v1 их игнорируют.
+Новые поля (`usage`, `overlap_jobs`, `structured_output_path`, `warnings`,
+`plan`, `plan_path`, `plan_truncated`) добавлены обратно совместимо: старые
+потребители result.v1 их игнорируют. `plan`/`plan_path`/`plan_truncated` —
+необязательные: появляются, когда ZCode-воркер в `plan` запросил ExitPlanMode
+(headless отклоняет); статус при этом `done`, в `warnings` — подсказка применить
+план повторным запуском с `resume` и `mode=edit|yolo`.
 
 `changed_files`/`diffstat` — разница рабочего дерева `cwd` между снимком до
 задачи и после, по ВСЕМ файлам, а не доказательство правок именно этого воркера.

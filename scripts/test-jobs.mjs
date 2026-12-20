@@ -1387,6 +1387,28 @@ if (process.platform === 'linux') {
   fs.rmSync(repo49b, { recursive: true, force: true });
 }
 
+// 50. plan-mode ExitPlanMode: plan preserved, done not blocked (round 16 K1)
+{
+  const bin50 = path.join(root, 'bin', 'zcode-adapter.mjs');
+  const p50 = await delegateZcode({ prompt: 'FAKE_PLAN', mode: 'plan', timeout_ms: 15000 });
+  check('50: plan case done without error', p50.status === 'done' && !p50.error, p50.status + ' ' + (p50.error || ''));
+  check('50: plan text in result', typeof p50.plan === 'string' && p50.plan.includes('K1-PLAN-MARKER'), (p50.plan || '').slice(0, 60));
+  check('50: plan_path full file', typeof p50.plan_path === 'string' && fs.existsSync(p50.plan_path) && fs.readFileSync(p50.plan_path, 'utf8').includes('K1-PLAN-MARKER'), p50.plan_path);
+  check('50: denials keep ExitPlanMode', p50.permission_denials?.some((d) => d.tool === 'ExitPlanMode'), JSON.stringify(p50.permission_denials));
+  check('50: warnings plan ready', Array.isArray(p50.warnings) && /plan ready/.test(p50.warnings[0] || ''), JSON.stringify(p50.warnings));
+  check('50: summary stays empty', p50.summary === '', JSON.stringify(p50.summary));
+  const cli50 = spawnSync(process.execPath, [bin50, 'run', '--prompt', 'FAKE_PLAN', '--mode', 'plan', '--timeout', '20'], { env: process.env, encoding: 'utf8', windowsHide: true });
+  check('50: CLI exit 0 with plan', cli50.status === 0 && /K1-PLAN-MARKER/.test(cli50.stdout || ''), 'exit=' + cli50.status);
+  const long50 = await delegateZcode({ prompt: 'FAKE_PLAN_LONG', mode: 'plan', timeout_ms: 15000 });
+  check('50: long plan truncated, file full', long50.status === 'done' && long50.plan_truncated === true && (long50.plan || '').length <= 16000 && typeof long50.plan_path === 'string' && fs.readFileSync(long50.plan_path, 'utf8').length > 16000, JSON.stringify({ t: long50.plan_truncated, l: long50.plan?.length }));
+  const both50 = await delegateZcode({ prompt: 'FAKE_PLAN_TEXT', mode: 'plan', timeout_ms: 15000 });
+  check('50: text + plan both returned', both50.status === 'done' && both50.summary === 'text answer with plan' && /K1-PLAN-MARKER/.test(both50.plan || ''), JSON.stringify({ s: both50.summary, p: (both50.plan || '').slice(0, 30) }));
+  const noPlan50 = await delegateZcode({ prompt: 'FAKE_DENY', mode: 'build', timeout_ms: 15000 });
+  check('50: without plan stays blocked', noPlan50.status === 'blocked', noPlan50.status);
+  const t50 = J.terminalStatus({ terminal: {}, terminalError: null, denials: [{ tool: 'Write', input: 'x' }], projectionStatus: null, rawText: '' });
+  check('50: qwen-style denials without plan stay blocked', t50.status === 'blocked', t50.status);
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');
