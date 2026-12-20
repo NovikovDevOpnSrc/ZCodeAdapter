@@ -37,7 +37,7 @@
   "overlap_jobs": 0,
   "diffstat": "+42 -7",
   "tokens": 12345,
-  "usage": { "source": "zcode.result", "observed": "final", "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0, "model_requests": 1 },
+  "usage": { "source": "zcode.result", "observed": "final", "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": null, "reasoning_tokens": null, "total_tokens": 0, "model_requests": 1 },
   "structured_output": { },
   "structured_output_path": "путь к полному объекту, если сокращён",
   "plan": "текст плана из ExitPlanMode (только ZCode plan-режим)",

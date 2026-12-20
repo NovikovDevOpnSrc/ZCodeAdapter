@@ -128,7 +128,8 @@ try {
       if (opts.json) { result = rep; break; }
       console.log(`jobs: ${rep.jobs}`);
       console.log('by status: ' + (Object.entries(rep.jobs_by_status).map(([k, v]) => `${k}=${v}`).join(', ') || '(none)'));
-      console.log(`tokens: total=${rep.totals.total_tokens} input=${rep.totals.input_tokens} output=${rep.totals.output_tokens} cache_read=${rep.totals.cache_read_tokens} model_requests=${rep.model_requests}`);
+      console.log(`tokens: total=${rep.totals.total_tokens} input=${rep.totals.input_tokens} output=${rep.totals.output_tokens} cache_read=${rep.totals.cache_read_tokens} cache_write=${rep.totals.cache_write_tokens} reasoning=${rep.totals.reasoning_tokens} model_requests=${rep.model_requests}`);
+      console.log(`resumed_jobs=${rep.resumed_jobs}`);
       console.log(`coverage: final=${rep.coverage.final} partial=${rep.coverage.partial} none=${rep.coverage.none}`);
       console.log(`run_ms: p50=${rep.run_ms.p50 ?? 'n/a'} p95=${rep.run_ms.p95 ?? 'n/a'}`);
       process.exit(0);

@@ -146,8 +146,9 @@ node bin/zcode-adapter.mjs run --preset review --base-ref main --cwd Z:\repo --p
 ## Учёт расхода
 Каждая завершённая задача пишет объект `usage` в meta.json и в результат:
 `source` (`zcode.result` | `zcode.session.updated` | `qwen.result` | null),
-`input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`,
-`model_requests`, `observed` (`final` | `partial` | `none`). Итог берётся из
+`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`,
+`reasoning_tokens`, `total_tokens`, `model_requests`, `observed`
+(`final` | `partial` | `none`). Итог берётся из
 финальной записи рантайма; при таймауте/отмене/лимите токенов — из промежуточных
 событий ZCode (по одному на запрос), `observed: partial`. Чего нет в событиях —
 `null`, не 0; `cache_read_tokens` учитывается отдельно и никуда не суммируется;
@@ -156,8 +157,9 @@ node bin/zcode-adapter.mjs run --preset review --base-ref main --cwd Z:\repo --p
 `stopped_by` (`result|deadline|token_budget|tool_calls|cancel|error|null`).
 Журнал `<state>/usage.jsonl` — одна строка на завершённую задачу; сводка:
 `zcode-adapter usage [--since 7d] [--kind zcode|qwen] [--json]` (число задач по
-статусам, суммы токенов, охват наблюдения, p50/p95 `run_ms`). Деньги не
-считаются. Расход оркестратора не учитывается — только задачи-воркеры.
+статусам, суммы токенов по всем полям включая `cache_write_tokens` и
+`reasoning_tokens`, число задач-продолжений `resumed_jobs`, охват наблюдения,
+p50/p95 `run_ms`). Деньги не считаются. Расход оркестратора не учитывается — только задачи-воркеры.
 Проверено живьём 20.12.2026 (ZCode 0.18.4): `resume` отдаёт usage за ТЕКУЩИЙ
 запуск, не за всю сессию (первый запуск сессии — 28996 токенов за 2 запроса,
 продолжение — 30334 за 2 запроса, из них 29696 — чтение из кеша); по сессии

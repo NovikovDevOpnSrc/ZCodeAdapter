@@ -1609,6 +1609,14 @@ if (process.platform === 'linux') {
   check('55: differential under 3s', ms55 < 3000, ms55 + 'ms');
 }
 
+// 56. CLI usage text output completeness (round 17 L4)
+{
+  const bin56 = path.join(root, 'bin', 'zcode-adapter.mjs');
+  const txt56 = spawnSync(process.execPath, [bin56, 'usage'], { env: process.env, encoding: 'utf8', windowsHide: true });
+  const out56 = txt56.stdout || '';
+  check('56: CLI text has cache_write/reasoning/resumed', txt56.status === 0 && /cache_write=/.test(out56) && /reasoning=/.test(out56) && /resumed_jobs=/.test(out56), out56.slice(0, 300));
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');
