@@ -14,7 +14,8 @@
     "smoke:mcp": "node scripts/smoke-mcp.mjs",
     "smoke:jobs": "node scripts/smoke-jobs.mjs",
     "smoke:board": "node scripts/smoke-board.mjs",
-    "measure:schema": "node scripts/measure-schema.mjs"
+    "measure:schema": "node scripts/measure-schema.mjs",
+    "measure:shrink": "node scripts/measure-shrink.mjs"
   },
   "engines": {
     "node": ">=22.19"

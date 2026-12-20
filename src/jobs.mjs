@@ -516,26 +516,67 @@ function structuredMaxChars() {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 16000;
 }
 
+// Final array lengths after `pops` greedy pops (each pop removes the last
+// element of the currently longest array; ties go to the first key). Computed
+// by water-filling over equal-length groups — O(k log k), no element-by-element
+// simulation. Identical to the naive pop loop for any input.
+function greedyLengths(orig, pops) {
+  const res = [...orig];
+  if (pops <= 0) return res;
+  const levels = [...new Set(orig.filter((l) => l > 0))].sort((a, b) => b - a);
+  let remaining = pops;
+  for (let li = 0; li < levels.length && remaining > 0; li++) {
+    const level = levels[li];
+    const next = li + 1 < levels.length ? levels[li + 1] : 0;
+    const active = orig.map((l, i) => i).filter((i) => orig[i] >= level);
+    const m = active.length;
+    const cost = (level - next) * m;
+    if (remaining >= cost) {
+      for (const i of active) res[i] = next;
+      remaining -= cost;
+    } else {
+      const base = Math.floor(remaining / m);
+      const extra = remaining % m;
+      const byKey = [...active].sort((a, b) => a - b);
+      byKey.forEach((i, rank) => { res[i] = level - base - (rank < extra ? 1 : 0); });
+      remaining = 0;
+    }
+  }
+  return res;
+}
+
 // Shrink array fields (first elements kept) until the JSON fits the cap;
 // each reduced array gets <field>_truncated {shown, total}. Returns null when
-// nothing can be reduced enough — the full object stays on disk.
-function shrinkStructured(obj, cap) {
+// nothing can be reduced enough — the full object stays on disk. The number of
+// removed elements is found by binary search (JSON size is monotone in it):
+// O(log N) serializations instead of O(N); byte-identical to the greedy loop.
+export function shrinkStructured(obj, cap) {
   const clone = JSON.parse(JSON.stringify(obj));
-  const arrays = Object.keys(clone).filter((k) => Array.isArray(clone[k]) && clone[k].length > 0);
-  const totals = {};
-  for (const k of arrays) totals[k] = clone[k].length;
-  const markers = {};
-  const size = () => JSON.stringify({ ...clone, ...markers }).length;
-  let guard = 100000;
-  while (size() > cap && guard-- > 0) {
-    let best = null;
-    for (const k of arrays) if (clone[k].length > 0 && (best == null || clone[k].length > clone[best].length)) best = k;
-    if (best == null) break;
-    clone[best].pop();
-    markers[best + '_truncated'] = { shown: clone[best].length, total: totals[best] };
+  const keys = Object.keys(clone).filter((k) => Array.isArray(clone[k]) && clone[k].length > 0);
+  const totals = keys.map((k) => clone[k].length);
+  const totalElems = totals.reduce((a, b) => a + b, 0);
+  // Marker insertion order matches the greedy loop: arrays first popped in
+  // descending original length, ties in key order.
+  const markerOrder = keys.map((k, i) => i).sort((a, b) => totals[b] - totals[a] || a - b);
+  const build = (pops) => {
+    const lengths = greedyLengths(totals, pops);
+    const out = { ...clone };
+    const markers = {};
+    keys.forEach((k, i) => { out[k] = clone[k].slice(0, lengths[i]); });
+    for (const i of markerOrder) {
+      if (lengths[i] < totals[i]) markers[keys[i] + '_truncated'] = { shown: lengths[i], total: totals[i] };
+    }
+    return { ...out, ...markers };
+  };
+  const fits = (pops) => JSON.stringify(build(pops)).length <= cap;
+  if (fits(0)) return build(0);
+  if (!fits(totalElems)) return null;
+  let lo = 0, hi = totalElems;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (fits(mid)) hi = mid; else lo = mid;
   }
-  if (size() > cap) return null;
-  return { ...clone, ...markers };
+  return build(hi);
 }
 
 // changed_files is a cwd worktree delta, not proof this worker made the edits:
@@ -641,6 +682,9 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts
       sessionId: job.sessionId ?? fresh.sessionId,
       exitCode: job.exitCode ?? fresh.exitCode,
     });
+    // Worker end time is fixed BEFORE post-processing (schema validation,
+    // shrink, file writes) so run_ms excludes adapter-side work.
+    const endedAtIso = new Date().toISOString();
     const parsed = parseOutput(fresh);
     let structured = parsed.structuredOutput || null;
     if (status === 'done' && fresh.outputSchema) {
@@ -679,7 +723,7 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts
     parsed.structuredOutput = structured;
     releaseSlot(fresh);
     fresh.status = status;
-    fresh.endedAt = new Date().toISOString();
+    fresh.endedAt = endedAtIso;
     fresh.sessionId = parsed.sessionId || fresh.sessionId || null;
     fresh.usage = parsed.usage ?? null;
     const createdMs = Date.parse(fresh.createdAt || fresh.startedAt);

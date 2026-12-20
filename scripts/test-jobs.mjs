@@ -1409,6 +1409,53 @@ if (process.platform === 'linux') {
   check('50: qwen-style denials without plan stay blocked', t50.status === 'blocked', t50.status);
 }
 
+// 51. shrinkStructured: O(log N) binary search, byte-identical, no guard limit (round 16 K2)
+{
+  const mkFindings = (n, detailLen = 200) => ({ verdict: 'approve', findings: Array.from({ length: n }, (_, i) => ({ severity: 'P3', path: `src/f${i}.mjs`, line: i, title: 't', detail: 'x'.repeat(detailLen) })) });
+  const refShrink = (obj, cap) => {
+    const clone = JSON.parse(JSON.stringify(obj));
+    const arrays = Object.keys(clone).filter((k) => Array.isArray(clone[k]) && clone[k].length > 0);
+    const totals = {};
+    for (const k of arrays) totals[k] = clone[k].length;
+    const markers = {};
+    const size = () => JSON.stringify({ ...clone, ...markers }).length;
+    let guard = 100000;
+    while (size() > cap && guard-- > 0) {
+      let best = null;
+      for (const k of arrays) if (clone[k].length > 0 && (best == null || clone[k].length > clone[best].length)) best = k;
+      if (best == null) break;
+      clone[best].pop();
+      markers[best + '_truncated'] = { shown: clone[best].length, total: totals[best] };
+    }
+    if (size() > cap) return null;
+    return { ...clone, ...markers };
+  };
+  const fixtures = [
+    mkFindings(400),
+    { verdict: 'approve', findings: mkFindings(300).findings, notes: Array.from({ length: 50 }, (_, i) => 'n' + i), extra: Array.from({ length: 800 }, (_, i) => ({ i })) },
+    { verdict: 'x', a: [1, 2, 3], b: Array.from({ length: 10 }, (_, i) => i) },
+    { verdict: 'approve', same1: Array.from({ length: 600 }, (_, i) => ({ i })), same2: Array.from({ length: 600 }, (_, i) => ({ i })), same3: Array.from({ length: 600 }, (_, i) => ({ i })) },
+    { big: 'y'.repeat(20000) },
+  ];
+  let identical = typeof J.shrinkStructured === 'function';
+  for (const f of fixtures) {
+    const a = J.shrinkStructured?.(f, 16000);
+    const b = refShrink(f, 16000);
+    if (JSON.stringify(a) !== JSON.stringify(b)) identical = false;
+  }
+  check('51: byte-identical to greedy on 5 fixtures', identical);
+  const big51 = mkFindings(10000);
+  const t51 = Date.now();
+  const r51 = J.shrinkStructured?.(big51, 16000);
+  const ms51 = Date.now() - t51;
+  check('51: 10000 elements shrinks fast', !!r51 && ms51 < 2000, ms51 + 'ms');
+  check('51: 10000 result fits cap with marker', !!r51 && JSON.stringify(r51).length <= 16000 && r51.findings_truncated?.total === 10000, JSON.stringify(r51?.findings_truncated));
+  const huge51 = { verdict: 'approve', findings: Array.from({ length: 200000 }, (_, i) => ({ i })) };
+  const t51b = Date.now();
+  const r51b = J.shrinkStructured?.(huge51, 16000);
+  check('51: 200000 short elements shrinks (no guard limit)', !!r51b && r51b.findings_truncated?.total === 200000 && JSON.stringify(r51b).length <= 16000, `${Date.now() - t51b}ms`);
+}
+
 // 10. model$level parsing
 const sel = parseModelSelection('account:p/GLM-x$high');
 check('model$level parse', sel.providerId === 'account:p' && sel.modelId === 'GLM-x' && sel.options?.reasoningLevel === 'high');
