@@ -547,9 +547,14 @@ function greedyLengths(orig, pops) {
 
 // Shrink array fields (first elements kept) until the JSON fits the cap;
 // each reduced array gets <field>_truncated {shown, total}. Returns null when
-// nothing can be reduced enough — the full object stays on disk. The number of
-// removed elements is found by binary search (JSON size is monotone in it):
-// O(log N) serializations instead of O(N); byte-identical to the greedy loop.
+// nothing can be reduced enough — the full object stays on disk. Exactly the
+// greedy loop's result (first pop count whose size fits), including null cases.
+// JSON size is NOT monotone in the pop count: the first removal from an array
+// adds its marker (~30-45 chars) and can jump the size up. Growth points are
+// the first-removal pop indices (<= k of them, computed from lengths without
+// serialization); between them size decreases monotonically. Scan segments in
+// order, binary-search the first fitting pop count inside the first segment
+// whose right edge fits: O(k log N) serializations instead of O(N).
 export function shrinkStructured(obj, cap) {
   const clone = JSON.parse(JSON.stringify(obj));
   const keys = Object.keys(clone).filter((k) => Array.isArray(clone[k]) && clone[k].length > 0);
@@ -568,15 +573,31 @@ export function shrinkStructured(obj, cap) {
     }
     return { ...out, ...markers };
   };
-  const fits = (pops) => JSON.stringify(build(pops)).length <= cap;
-  if (fits(0)) return build(0);
-  if (!fits(totalElems)) return null;
-  let lo = 0, hi = totalElems;
-  while (hi - lo > 1) {
-    const mid = Math.floor((lo + hi) / 2);
-    if (fits(mid)) hi = mid; else lo = mid;
+  const sizeAt = (pops) => JSON.stringify(build(pops)).length;
+  if (!keys.length) return sizeAt(0) <= cap ? clone : null;
+  // First-removal pop index of array i: level all longer arrays down to its
+  // length, then one pop per same-or-longer array with a smaller key index,
+  // then its own first pop.
+  const growth = totals.map((L, i) => {
+    let t = 1;
+    for (let j = 0; j < totals.length; j++) {
+      if (totals[j] > L) t += totals[j] - L;
+      if (totals[j] >= L && j < i) t += 1;
+    }
+    return t;
+  }).sort((a, b) => a - b);
+  const bounds = [0, ...growth, totalElems + 1];
+  for (let s = 0; s < bounds.length - 1; s++) {
+    const a = bounds[s], b = bounds[s + 1] - 1;
+    if (a > b || sizeAt(b) > cap) continue;
+    let lo = a, hi = b;
+    while (hi - lo > 0) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (sizeAt(mid) <= cap) hi = mid; else lo = mid + 1;
+    }
+    return build(lo);
   }
-  return build(hi);
+  return null;
 }
 
 // changed_files is a cwd worktree delta, not proof this worker made the edits:
