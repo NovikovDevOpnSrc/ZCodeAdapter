@@ -45,6 +45,14 @@ if (prompt.includes('FAKE_PLAN_TEXT')) {
   out({ type: 'result', sessionId: 'sess_fake', response: 'text answer with plan', projection: { status: 'idle' } });
   process.exit(0);
 }
+if (prompt.includes('FAKE_PLAN_WRITE')) {
+  out({ type: 'permission.requested', payload: { requestId: 'rw1', toolCallId: 'tw1', toolName: 'Write', riskLevel: 'high', input: { file_path: 'x.txt' } } });
+  out({ type: 'permission.resolved', payload: { requestId: 'rw1', toolCallId: 'tw1', decision: 'deny', reason: 'headless' } });
+  out({ type: 'permission.requested', payload: { requestId: 'rp1', toolCallId: 'tp1', toolName: 'ExitPlanMode', riskLevel: 'low', input: { plan: 'K1-PLAN-MARKER after write deny' } } });
+  out({ type: 'permission.resolved', payload: { requestId: 'rp1', toolCallId: 'tp1', decision: 'deny', reason: 'headless' } });
+  out({ type: 'result', sessionId: 'sess_fake', response: '', projection: { status: 'idle' } });
+  process.exit(0);
+}
 if (prompt.includes('FAKE_PLAN')) {
   out({ type: 'permission.requested', payload: { requestId: 'rp1', toolCallId: 'tp1', toolName: 'ExitPlanMode', riskLevel: 'low', input: { plan: '## Context\nK1-PLAN-MARKER test plan body' } } });
   out({ type: 'permission.resolved', payload: { requestId: 'rp1', toolCallId: 'tp1', decision: 'deny', reason: 'headless' } });

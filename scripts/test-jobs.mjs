@@ -1395,7 +1395,7 @@ if (process.platform === 'linux') {
   check('50: plan text in result', typeof p50.plan === 'string' && p50.plan.includes('K1-PLAN-MARKER'), (p50.plan || '').slice(0, 60));
   check('50: plan_path full file', typeof p50.plan_path === 'string' && fs.existsSync(p50.plan_path) && fs.readFileSync(p50.plan_path, 'utf8').includes('K1-PLAN-MARKER'), p50.plan_path);
   check('50: denials keep ExitPlanMode', p50.permission_denials?.some((d) => d.tool === 'ExitPlanMode'), JSON.stringify(p50.permission_denials));
-  check('50: warnings plan ready', Array.isArray(p50.warnings) && /plan ready/.test(p50.warnings[0] || ''), JSON.stringify(p50.warnings));
+  check('50: warnings plan ready', Array.isArray(p50.warnings) && p50.warnings.some((w) => /plan ready/.test(w)), JSON.stringify(p50.warnings));
   check('50: summary stays empty', p50.summary === '', JSON.stringify(p50.summary));
   const cli50 = spawnSync(process.execPath, [bin50, 'run', '--prompt', 'FAKE_PLAN', '--mode', 'plan', '--timeout', '20'], { env: process.env, encoding: 'utf8', windowsHide: true });
   check('50: CLI exit 0 with plan', cli50.status === 0 && /K1-PLAN-MARKER/.test(cli50.stdout || ''), 'exit=' + cli50.status);
@@ -1412,6 +1412,9 @@ if (process.platform === 'linux') {
   check('50: plan+schema failed with exact reason', ps50.status === 'failed' && ps50.error === 'no structured answer: worker returned a plan instead — see plan / plan_path', ps50.status + ' ' + ps50.error);
   check('50: plan+schema keeps plan fields', typeof ps50.plan === 'string' && /K1-PLAN-MARKER/.test(ps50.plan) && typeof ps50.plan_path === 'string', JSON.stringify({ p: (ps50.plan || '').slice(0, 30) }));
   check('50: plan+schema warnings plan ready', Array.isArray(ps50.warnings) && ps50.warnings.some((w) => /plan ready/.test(w)), JSON.stringify(ps50.warnings));
+  const pw50 = await delegateZcode({ prompt: 'FAKE_PLAN_WRITE', mode: 'plan', timeout_ms: 15000 });
+  check('50: plan + other denial → done', pw50.status === 'done', pw50.status);
+  check('50: both warnings (denials + plan)', Array.isArray(pw50.warnings) && pw50.warnings.length === 2 && pw50.warnings.some((w) => /denied permissions/.test(w)) && pw50.warnings.some((w) => /plan ready/.test(w)), JSON.stringify(pw50.warnings));
 }
 
 // 51. shrinkStructured: O(log N) binary search, byte-identical, no guard limit (round 16 K2)

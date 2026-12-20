@@ -427,12 +427,12 @@ export function buildResult({ job, parsed, status, error }) {
   if (parsed?.denials?.length) {
     result.permission_denials = parsed.denials;
     if (status === 'done' || (status === 'failed' && parsed.plan)) {
+      const tools = [...new Set(parsed.denials.map((d) => d.tool))].join(', ');
+      const w = [`${parsed.denials.length} call(s) denied permissions (${tools}); the answer may be incomplete — see permission_denials`];
       if (parsed.plan) {
-        result.warnings = [`plan ready: worker asked to leave plan mode, which headless denies — apply the plan with a follow-up run using resume=${parsed.sessionId || '<session_id>'} and mode=edit|yolo`];
-      } else {
-        const tools = [...new Set(parsed.denials.map((d) => d.tool))].join(', ');
-        result.warnings = [`${parsed.denials.length} call(s) denied permissions (${tools}); the answer may be incomplete — see permission_denials`];
+        w.push(`plan ready: worker asked to leave plan mode, which headless denies — apply the plan with a follow-up run using resume=${parsed.sessionId || '<session_id>'} and mode=edit|yolo`);
       }
+      result.warnings = w;
     }
   }
   if (status === 'blocked') {
