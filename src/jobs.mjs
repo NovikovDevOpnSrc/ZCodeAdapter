@@ -723,7 +723,10 @@ export function finalize(job, status, error, extra = {}, lockWaitMs = 3000, opts
         const schemaErr = obj == null ? 'response is not valid JSON' : validateSchema(obj, fresh.outputSchema);
         if (schemaErr) {
           status = 'failed';
-          error = `output does not match schema: ${schemaErr}`;
+          // Plan instead of a structured answer: exact reason, plan fields kept.
+          error = obj == null && parsed.plan && !(parsed.rawText || '').trim()
+            ? 'no structured answer: worker returned a plan instead — see plan / plan_path'
+            : `output does not match schema: ${schemaErr}`;
         } else {
           structured = obj;
         }

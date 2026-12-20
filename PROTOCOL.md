@@ -52,7 +52,11 @@
 потребители result.v1 их игнорируют. `plan`/`plan_path`/`plan_truncated` —
 необязательные: появляются, когда ZCode-воркер в `plan` запросил ExitPlanMode
 (headless отклоняет); статус при этом `done`, в `warnings` — подсказка применить
-план повторным запуском с `resume` и `mode=edit|yolo`.
+план повторным запуском с `resume` и `mode=edit|yolo`. Если задан `output_schema`,
+а воркер вернул план вместо структурированного ответа — статус `failed` с точной
+причиной «no structured answer: worker returned a plan instead — see plan /
+plan_path», поля плана и подсказка в `warnings` сохраняются. При нескольких
+отказах в правах `warnings` содержит обе записи: про отказы и про план.
 Формат `summary`: у ZCode-воркера при валидном `structured_output` (без пресета)
 `summary` — короткая пометка `[structured_output]` вместо дубля JSON; ответ без
 схемы и пресет (`verdict: N finding(s)`) — как раньше; Qwen не затронут.

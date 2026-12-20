@@ -1407,6 +1407,11 @@ if (process.platform === 'linux') {
   check('50: without plan stays blocked', noPlan50.status === 'blocked', noPlan50.status);
   const t50 = J.terminalStatus({ terminal: {}, terminalError: null, denials: [{ tool: 'Write', input: 'x' }], projectionStatus: null, rawText: '' });
   check('50: qwen-style denials without plan stay blocked', t50.status === 'blocked', t50.status);
+  const schema50 = { type: 'object', properties: { verdict: { type: 'string' } }, required: ['verdict'] };
+  const ps50 = await delegateZcode({ prompt: 'FAKE_PLAN', mode: 'plan', output_schema: schema50, timeout_ms: 15000 });
+  check('50: plan+schema failed with exact reason', ps50.status === 'failed' && ps50.error === 'no structured answer: worker returned a plan instead — see plan / plan_path', ps50.status + ' ' + ps50.error);
+  check('50: plan+schema keeps plan fields', typeof ps50.plan === 'string' && /K1-PLAN-MARKER/.test(ps50.plan) && typeof ps50.plan_path === 'string', JSON.stringify({ p: (ps50.plan || '').slice(0, 30) }));
+  check('50: plan+schema warnings plan ready', Array.isArray(ps50.warnings) && ps50.warnings.some((w) => /plan ready/.test(w)), JSON.stringify(ps50.warnings));
 }
 
 // 51. shrinkStructured: O(log N) binary search, byte-identical, no guard limit (round 16 K2)

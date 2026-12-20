@@ -426,7 +426,7 @@ export function buildResult({ job, parsed, status, error }) {
   }
   if (parsed?.denials?.length) {
     result.permission_denials = parsed.denials;
-    if (status === 'done') {
+    if (status === 'done' || (status === 'failed' && parsed.plan)) {
       if (parsed.plan) {
         result.warnings = [`plan ready: worker asked to leave plan mode, which headless denies — apply the plan with a follow-up run using resume=${parsed.sessionId || '<session_id>'} and mode=edit|yolo`];
       } else {
