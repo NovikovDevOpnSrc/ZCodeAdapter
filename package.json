@@ -1,6 +1,6 @@
 {
   "name": "zcode-adapter",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Bidirectional bridge between Qwen Code and ZCode: MCP execution layer + shared task board coordination",
   "type": "module",
   "license": "MIT",
@@ -28,7 +28,7 @@
   "bugs": {
     "url": "https://github.com/NovikovDevOpnSrc/ZCodeAdapter/issues"
   },
-  "mcpName": "io.github.novikovdevopnsrc/zcode-adapter",
+  "mcpName": "io.github.NovikovDevOpnSrc/zcode-adapter",
   "files": [
     "bin",
     "src",

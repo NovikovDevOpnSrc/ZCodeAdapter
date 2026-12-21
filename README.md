@@ -5,6 +5,7 @@
 [![CI](https://github.com/NovikovDevOpnSrc/ZCodeAdapter/actions/workflows/ci.yml/badge.svg)](https://github.com/NovikovDevOpnSrc/ZCodeAdapter/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node.js >= 22.19](https://img.shields.io/badge/node-%3E%3D22.19-339933?logo=node.js&logoColor=white)](package.json)
+[![npm version](https://img.shields.io/npm/v/zcode-adapter)](https://www.npmjs.com/package/zcode-adapter)
 
 **Use your GLM coding plan as a worker from any AI coding agent.**
 
@@ -55,6 +56,18 @@ npm install
 node bin/zcode-adapter.mjs init        # adapter provider config + default model
 node bin/zcode-adapter.mjs login zai   # one-time ZCode CLI login (prints URL; --browser opens it)
 ```
+
+Or from npm:
+
+```bash
+npm install -g zcode-adapter
+zcode-adapter init
+zcode-adapter login zai
+```
+
+With a global install, set `ZCODE_ADAPTER_STATE` (e.g. `~/.zcode-adapter`) for
+a stable jobs/credentials directory, and point your MCP client at command
+`zcode-adapter`, args `["mcp"]`.
 
 The CLI login is required: Desktop and CLI use different credential key
 schemas in the credential store; without a CLI login the provider registry is

@@ -68,6 +68,16 @@ node bin/zcode-adapter.mjs init     :: provider-конфиг адаптера + 
 node bin/zcode-adapter.mjs login zai   :: одноразовый логин ZCode CLI (печатает URL; --browser открывает сам)
 ```
 
+Или из npm:
+```
+npm install -g zcode-adapter
+zcode-adapter init
+zcode-adapter login zai
+```
+При глобальной установке задайте `ZCODE_ADAPTER_STATE` (например,
+`~/.zcode-adapter`) — постоянный каталог задач и credentials; MCP-клиенту
+укажите команду `zcode-adapter` с аргументом `mcp`.
+
 Логин ZCode CLI обязателен: Desktop и CLI используют разные схемы ключей в
 credential-store, без CLI-логина реестр провайдеров пуст («Select a model»).
 Credentials адаптера изолированы от Desktop: `.zcode-adapter/credentials.json`

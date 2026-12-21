@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## 0.1.1 — 2026-12-21
+
+### Fixed
+
+- `mcpName` registry identifier case: `io.github.NovikovDevOpnSrc/zcode-adapter`
+  (the MCP registry matches the GitHub account name case-sensitively).
+  Metadata-only patch; no code changes.
+
 ## 0.1.0 — 2026-12-21
 
 First public release.
