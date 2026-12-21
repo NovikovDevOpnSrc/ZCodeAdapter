@@ -367,6 +367,13 @@ variables. Secrets are never passed in argv/logs (credentials live in the
 agents' stock files, ACL current user only). Timeout/cancel ≠ success.
 Real-runtime behavior on soft signals (SIGINT) is unverified.
 
+## Glama MCP directory
+
+Server listing: [Glama MCP server directory](https://glama.ai/mcp/servers/NovikovDevOpnSrc/ZCodeAdapter) —
+browse the server's tools and check its quality score, or test it online with
+[MCP Inspector](https://glama.ai/mcp/inspector) (no install, no login, no local
+MCP client required).
+
 ## Links
 
 - Research and rationale: [`docs/RESEARCH.md`](docs/RESEARCH.md)
