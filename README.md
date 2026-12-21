@@ -6,6 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node.js >= 22.19](https://img.shields.io/badge/node-%3E%3D22.19-339933?logo=node.js&logoColor=white)](package.json)
 [![npm version](https://img.shields.io/npm/v/zcode-adapter)](https://www.npmjs.com/package/zcode-adapter)
+[![ZCodeAdapter MCP server](https://glama.ai/mcp/servers/NovikovDevOpnSrc/ZCodeAdapter/badges/score.svg)](https://glama.ai/mcp/servers/NovikovDevOpnSrc/ZCodeAdapter)
 
 **Use your GLM coding plan as a worker from any AI coding agent.**
 
