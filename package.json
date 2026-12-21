@@ -4,6 +4,43 @@
   "description": "Bidirectional bridge between Qwen Code and ZCode: MCP execution layer + shared task board coordination",
   "type": "module",
   "license": "MIT",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "qwen-code",
+    "zcode",
+    "glm",
+    "ai-agents",
+    "multi-agent",
+    "delegation",
+    "claude-code",
+    "codex",
+    "cursor",
+    "llm",
+    "ai-coding"
+  ],
+  "homepage": "https://github.com/NovikovDevOpnSrc/ZCodeAdapter#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NovikovDevOpnSrc/ZCodeAdapter.git"
+  },
+  "bugs": {
+    "url": "https://github.com/NovikovDevOpnSrc/ZCodeAdapter/issues"
+  },
+  "mcpName": "io.github.novikovdevopnsrc/zcode-adapter",
+  "files": [
+    "bin",
+    "src",
+    "presets",
+    "scripts",
+    "docs",
+    "PROTOCOL.md",
+    "README.md",
+    "README.ru.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
   "bin": {
     "zcode-adapter": "bin/zcode-adapter.mjs"
   },

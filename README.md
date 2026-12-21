@@ -1,231 +1,374 @@
 # ZCodeAdapter
 
-Двусторонний мост **Qwen Code ↔ ZCode** для делегирования подзадач и совместной
-работы над общей задачей. Универсален: любой MCP-клиент (Qwen Code, ZCode,
-Claude Code, Codex, Cursor, Gemini CLI…) может использовать ZCode/GLM как воркера.
+**English** | [Русский](README.ru.md)
 
-- Исследование и обоснование: [`docs/RESEARCH.md`](docs/RESEARCH.md)
-- Протокол взаимодействия (бриф/результат, доска, токен-правила): [`PROTOCOL.md`](PROTOCOL.md)
+[![CI](https://github.com/NovikovDevOpnSrc/ZCodeAdapter/actions/workflows/ci.yml/badge.svg)](https://github.com/NovikovDevOpnSrc/ZCodeAdapter/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Node.js >= 22.19](https://img.shields.io/badge/node-%3E%3D22.19-339933?logo=node.js&logoColor=white)](package.json)
 
-## Архитектура (гибрид A+B)
+**Use your GLM coding plan as a worker from any AI coding agent.**
 
-```
-Оркестратор (Qwen / ZCode / любой MCP-клиент)
-  │ MCP: zcode_run/start, qwen_run/start, job_poll/cancel/list
-  ▼
-zcode-adapter (MCP-сервер + CLI, реестр задач на диске, таймауты)
-  │ spawn headless: node zcode.cjs -p … --output-format stream-json   (ZCode/GLM)
-  │ spawn headless: qwen --output-format json …                      (Qwen)
-  ▼
-Воркер правит файлы в общем репо → компактный result JSON
-Координация совместных задач: qwen board + .agents/handoff/
-```
+ZCodeAdapter is a bidirectional **Qwen Code ↔ ZCode** bridge for delegating
+subtasks and collaborating on a shared task. It is universal: any MCP client
+(Qwen Code, ZCode, Claude Code, Codex, Cursor, Gemini CLI…) can use ZCode/GLM
+as a worker — and get back a compact, token-efficient result instead of a
+transcript.
 
-Токен-оптимизация: в контекст возвращается только компактный result
-(summary ≤2000 символов, session_id, changed_files-дельта, diffstat `+A -D`);
-`changed_files` — разница рабочего дерева `cwd` до/после задачи по всем файлам,
-не доказательство правок этого воркера: при `overlap_jobs > 0` (другие задачи
-адаптера в том же cwd пересекались по времени ВЫПОЛНЕНИЯ; задачи из очереди и
-зависшие running-мета с истёкшим дедлайном не считаются) или правках пользователя
-принадлежность изменений неоднозначна;
-полные NDJSON-логи остаются на диске (кап 10 МБ с ротацией); follow-up через
-`resume`; бюджеты `timeout_ms`/`max_tool_calls`; модель на задачу (`model`:
-Flash для дешёвой разведки, 5.4 для сложного); `--toolsearch-mode native`
-по умолчанию (−44% входных токенов); промпты >20K символов уходят файлом
-`prompt.md` с короткой ссылкой. Ошибка терминальной записи → `failed` +
-`stderr_tail`; воркер остановился на отказе в правах → `blocked` + `permission_denials` (exit CLI 4), закончил с реальным ответом несмотря на отказы → `done` + `permission_denials` + `warnings`; Qwen в `plan` читает только внутри `--cwd`;
-abort Qwen по бюджету (exit 55) → `timeout`.
-Headless-режимы ZCode: `plan` и `yolo` рабочие; `edit` — только правки файлов;
-`build`/`guarded` — всё, что требует права, отклоняется. Если задача в `plan`
-требует правок, воркер вернёт план в поле `plan` (полный текст — `plan_path`,
-`plan_truncated` при обрезке; статус `done`, в `warnings` — подсказка);
-применить план можно повторным запуском с `resume=<session_id>` и
-`mode=edit|yolo`.
-ZCode-задачи делят слоты (`ZCODE_ADAPTER_MAX_CONCURRENT`, default 2):
-лишние старты получают статус `queued`; очередь продвигает супервизор
-(detached-задачи имеют дедлайн даже без опросов) и `job_poll`.
-MCP `*_run` ждёт не дольше `ZCODE_ADAPTER_RUN_WAIT_MS` (default 25000 мс —
-меньше 30-с таймаута MCP-вызова ZCode), затем возвращает `running` + `job_id`;
-отмена вызова клиентом отменяет задачу. Рекурсия запрещена: воркер с
-`ZCODE_ADAPTER_WORKER` не может делегировать сам в себя.
-Кэш плагинов (~70 МБ) раскладывается один раз в `storage-template` и
-hardlink-ится в задачи (уникальных данных ~0.1 МБ/задачу); storage завершённых
-задач удаляется prune через 24 ч (после этого `resume` невозможен).
+<p align="center">
+  <img src="docs/demo.svg" alt="Delegation demo: one command, a compact JSON result, full log stays on disk" width="860">
+</p>
 
-## Требования
-- Node.js ≥ 22.19 (проверено на 24.x), Windows/Linux/macOS.
-- ZCode Desktop (рантайм берётся из `C:\Program Files\ZCode\resources\glm\zcode.cjs`)
-  — либо `ZCODE_RUNTIME_PATH` к другому `zcode.cjs`. Credentials адаптера
-  изолированы от Desktop (см. «Установка»).
-- Qwen Code в PATH (для обратного направления).
+## Why
 
-## Установка
-```
+- **Token-efficient contract.** Only a compact result returns to the
+  orchestrator: `summary` ≤ 2000 chars, `session_id`, `changed_files` delta,
+  diffstat. Measured median: **441 characters** — while the full 222 KB event
+  log stays on disk.
+- **Budgets.** Per-job `timeout_ms`, adapter-enforced `max_tokens`,
+  Qwen-native `max_tool_calls`.
+- **Structured output.** Pass a JSON Schema, get a validated
+  `structured_output` (Qwen native; ZCode via prompt instruction + adapter
+  validation).
+- **Read-only review presets.** `review` and `adversarial_review` over a git
+  diff, with a typed verdict/findings result.
+- **Cheap exploration.** Per-task model selection (GLM-5.3-Flash for recon,
+  GLM-5.4 for hard work), `resume` follow-ups instead of repeated context,
+  native tool search (−44% worker input tokens in our measurement).
+- **Joint work.** A shared task board (`qwen board`) plus brief/result handoff
+  files for multi-agent collaboration.
+
+## Requirements
+
+- Node.js ≥ 22.19 (tested on 24.x); Windows / Linux / macOS.
+- ZCode Desktop installed — the worker runtime is taken from
+  `C:\Program Files\ZCode\resources\glm\zcode.cjs`, or set `ZCODE_RUNTIME_PATH`
+  to another `zcode.cjs`. Adapter credentials are isolated from Desktop
+  (see [Installation](#installation)).
+- Qwen Code in PATH (for the reverse direction, ZCode → Qwen).
+
+## Installation
+
+```bash
+git clone https://github.com/NovikovDevOpnSrc/ZCodeAdapter.git
+cd ZCodeAdapter
 npm install
-node bin/zcode-adapter.mjs init     :: provider-конфиг адаптера + модель по умолчанию
-node bin/zcode-adapter.mjs login zai   :: одноразовый логин ZCode CLI (печатает URL; --browser открывает сам)
+node bin/zcode-adapter.mjs init        # adapter provider config + default model
+node bin/zcode-adapter.mjs login zai   # one-time ZCode CLI login (prints URL; --browser opens it)
 ```
 
-Логин ZCode CLI обязателен: Desktop и CLI используют разные схемы ключей в
-credential-store, без CLI-логина реестр провайдеров пуст («Select a model»).
-Credentials адаптера изолированы от Desktop: `.zcode-adapter/credentials.json`
-+ `.zcode-adapter/credential-secret` (ACL только текущий пользователь);
-файлы Desktop (`~/.zcode/v2/`) не изменяются. Модель по умолчанию берётся из
-Desktop provider-конфига; переопределение: `init --model providerId/modelId`
-(доступные провайдеры: `account:zai-individual-coding-plan`, GLM-5.4/5.3/5.3-Flash).
+The CLI login is required: Desktop and CLI use different credential key
+schemas in the credential store; without a CLI login the provider registry is
+empty ("Select a model"). Adapter credentials are isolated from Desktop:
+`.zcode-adapter/credentials.json` + `.zcode-adapter/credential-secret`
+(ACL: current user only); Desktop files (`~/.zcode/v2/`) are never modified.
+The default model is taken from the Desktop provider config; override with
+`init --model providerId/modelId` (available provider:
+`account:zai-individual-coding-plan`, GLM-5.4/5.3/5.3-Flash).
 
-## Подключение
-- **Qwen Code**: уже прописано в `.qwen/settings.json` этого проекта (mcpServers).
-  Для других проектов — скопировать блок `zcode-adapter` в их `.qwen/settings.json`.
-- **ZCode**: `.agents/mcp.json` этого проекта (workspace scope, требует trust).
-  Для других проектов — скопировать `.agents/mcp.json` или добавить сервер в
-  `~/.zcode/cli/config.json` (`mcp.servers`).
-- **Другие агенты**: тот же `.agents/mcp.json` / штатный MCP-конфиг клиента.
-- **Без MCP**: CLI `node bin/zcode-adapter.mjs …` (см. `help`).
+## Connect your agent
 
-## Быстрые примеры
+The adapter is a standard MCP stdio server. Point your client at
+`src/mcp-server.mjs` inside your clone. The worker's default workspace is the
+server process cwd — most clients start MCP servers in the project root;
+override with `ZCODE_ADAPTER_WORKSPACE` or pass `cwd` per job.
+
+### Qwen Code
+
+`.qwen/settings.json` in your project:
+
+```json
+{
+  "mcpServers": {
+    "zcode-adapter": {
+      "command": "node",
+      "args": ["/path/to/ZCodeAdapter/src/mcp-server.mjs"]
+    }
+  }
+}
 ```
-:: делегировать ZCode и ждать
-node bin/zcode-adapter.mjs run --prompt "Изучи src и перечисли модули" --cwd Z:\repo --mode plan --timeout 300
 
-:: асинхронно + опрос
-node bin/zcode-adapter.mjs start --prompt-file .agents/handoff/t1/brief.md --cwd Z:\repo --mode edit
+Then approve the project server: `qwen mcp approve zcode-adapter`
+(it connects on the next session).
+
+### ZCode
+
+`.agents/mcp.json` in your project (workspace scope, requires trust) — the
+same `mcpServers` block; or add the server to `~/.zcode/cli/config.json`
+(`mcp.servers`).
+
+### Claude Code
+
+```bash
+claude mcp add zcode-adapter -- node /path/to/ZCodeAdapter/src/mcp-server.mjs
+```
+
+### Codex
+
+`~/.codex/config.toml`:
+
+```toml
+[mcp_servers.zcode-adapter]
+command = "node"
+args = ["/path/to/ZCodeAdapter/src/mcp-server.mjs"]
+```
+
+### Cursor / Gemini CLI / any other MCP client
+
+`.cursor/mcp.json` / `.gemini/settings.json` — the same `mcpServers` block as
+for Qwen Code above.
+
+Tools exposed: `zcode_run` / `zcode_start`, `qwen_run` / `qwen_start`,
+`job_poll` / `job_cancel` / `job_list`, `job_prune`, `doctor`.
+Prefer `start` + `job_poll` for long or parallel work.
+
+## Quick examples (CLI)
+
+```bash
+# delegate to ZCode and wait
+node bin/zcode-adapter.mjs run --prompt "Explore src and list the modules" --cwd /path/to/repo --mode plan --timeout 300
+
+# async + poll
+node bin/zcode-adapter.mjs start --prompt-file .agents/handoff/t1/brief.md --cwd /path/to/repo --mode edit
 node bin/zcode-adapter.mjs poll <job_id>
 
-:: обратное направление: ZCode → Qwen
-node bin/zcode-adapter.mjs qwen-run --prompt "Напиши тесты для src/foo.ts" --cwd Z:\repo --approval-mode auto
+# reverse direction: ZCode → Qwen
+node bin/zcode-adapter.mjs qwen-run --prompt "Write tests for src/foo.ts" --cwd /path/to/repo --approval-mode auto
 
-:: дешёвая модель на задачу ($level: low|high|max или disabled|enabled — по спеке модели)
-node bin/zcode-adapter.mjs run --prompt "Изучи src" --mode plan --model account:zai-individual-coding-plan/GLM-5.3-Flash$low
+# cheap model per task ($level: low|high|max or disabled|enabled — per model spec)
+node bin/zcode-adapter.mjs run --prompt "Explore src" --mode plan --model account:zai-individual-coding-plan/GLM-5.3-Flash$low
 
-:: диагностика и очистка
+# read-only review of changes vs main
+node bin/zcode-adapter.mjs run --preset review --base-ref main --cwd /path/to/repo --prompt "error handling in src/api"
+
+# diagnostics and cleanup
 node bin/zcode-adapter.mjs doctor
 node bin/zcode-adapter.mjs prune --older-than 7d
 
-:: сводка расхода воркеров (журнал usage.jsonl)
+# worker spend summary (usage.jsonl journal)
 node bin/zcode-adapter.mjs usage --since 7d --kind zcode --json
 
-:: MCP-сервер (stdio)
+# MCP server (stdio)
 node bin/zcode-adapter.mjs mcp
 ```
 
-Совместная задача: `qwen board task/claim/done/ask --board <slug> --as qwen|zcode --json`
-+ брифы/результаты в `.agents/handoff/` — см. `PROTOCOL.md` и скиллы
-`.qwen/skills/zcode-delegate/`, `.agents/skills/zcode-bridge/`.
+Joint task: `qwen board task/claim/done/ask --board <slug> --as qwen|zcode --json`
++ briefs/results in `.agents/handoff/` — see [`PROTOCOL.md`](PROTOCOL.md) and the
+skills `.qwen/skills/zcode-delegate/`, `.agents/skills/zcode-bridge/`.
 
-## Конфигурация (env)
-| Переменная | По умолчанию |
+## Architecture (hybrid A+B)
+
+```
+Orchestrator (Qwen / ZCode / any MCP client)
+  │ MCP: zcode_run/start, qwen_run/start, job_poll/cancel/list
+  ▼
+zcode-adapter (MCP server + CLI, on-disk job registry, deadlines)
+  │ spawn headless: node zcode.cjs -p … --output-format stream-json   (ZCode/GLM)
+  │ spawn headless: qwen --output-format json …                      (Qwen)
+  ▼
+Worker edits files in the shared repo → compact result JSON
+Joint-task coordination: qwen board + .agents/handoff/
+```
+
+Token optimization: only a compact result returns into context
+(summary ≤ 2000 chars, session_id, changed_files delta, diffstat `+A -D`).
+`changed_files` is the working-tree delta of `cwd` before/after the job across
+all files — not proof that this worker made the edits: with `overlap_jobs > 0`
+(other adapter jobs in the same cwd overlapping in RUN time; queued jobs and
+stale running meta past its deadline don't count) or user edits, attribution is
+ambiguous. Full NDJSON logs stay on disk (10 MB cap with rotation); follow-ups
+via `resume`; budgets `timeout_ms`/`max_tool_calls`; per-job model (Flash for
+cheap recon, 5.4 for hard tasks); `--toolsearch-mode native` by default
+(−44% input tokens); prompts > 20K chars go as a `prompt.md` file with a short
+reference. Terminal record error → `failed` + `stderr_tail`; worker stopped on
+a permission denial → `blocked` + `permission_denials` (CLI exit 4); finished
+with a real answer despite denials → `done` + `permission_denials` + `warnings`;
+Qwen in `plan` reads only inside `--cwd`; Qwen budget abort (exit 55) → `timeout`.
+
+ZCode headless modes: `plan` and `yolo` work; `edit` — file edits only;
+`build`/`guarded` — everything requiring permissions is denied. If a `plan`
+job needs edits, the worker returns the plan in the `plan` field (full text —
+`plan_path`, `plan_truncated` when trimmed; status `done`, hint in `warnings`);
+apply the plan with a follow-up `resume=<session_id>` and `mode=edit|yolo`.
+
+ZCode jobs share slots (`ZCODE_ADAPTER_MAX_CONCURRENT`, default 2): extra
+starts get status `queued`; the queue advances via the supervisor (detached
+jobs have a deadline even without polls) and `job_poll`. MCP `*_run` waits at
+most `ZCODE_ADAPTER_RUN_WAIT_MS` (default 25000 ms — below ZCode's 30 s MCP
+call timeout), then returns `running` + `job_id`; client-side call cancellation
+cancels the job. Recursion is forbidden: a worker with `ZCODE_ADAPTER_WORKER`
+cannot delegate into itself.
+
+The plugin cache (~70 MB) is laid out once in `storage-template` and
+hardlinked into jobs (~0.1 MB of unique data per job); storage of finished
+jobs is removed by prune after 24 h (`resume` is impossible afterwards).
+
+## Configuration (env)
+
+| Variable | Default |
 |---|---|
 | `ZCODE_RUNTIME_PATH` | `C:\Program Files\ZCode\resources\glm\zcode.cjs` |
-| `ZCODE_NODE` | node текущего процесса |
+| `ZCODE_NODE` | node of the current process |
 | `QWEN_BIN` | `qwen` |
-| `ZCODE_ADAPTER_STATE` | `<проект>/.zcode-adapter` (задачи/логи) |
-| `ZCODE_ADAPTER_WORKSPACE` | каталог проекта |
-| `ZCODE_ADAPTER_MODE` | `yolo` (режим ZCode по умолчанию) |
+| `ZCODE_ADAPTER_STATE` | `<adapter dir>/.zcode-adapter` (jobs/logs) |
+| `ZCODE_ADAPTER_WORKSPACE` | project directory (server cwd) |
+| `ZCODE_ADAPTER_MODE` | `yolo` (default ZCode mode) |
 | `QWEN_ADAPTER_APPROVAL_MODE` | `auto` |
 | `ZCODE_ADAPTER_TIMEOUT_MS` | `600000` |
 | `ZCODE_ADAPTER_SUMMARY_CHARS` | `2000` |
-| `ZCODE_ADAPTER_STRUCTURED_MAX_CHARS` | `16000` — предел `structured_output` в результате; полный объект сверх предела сохраняется в `structured-output.json` каталога задачи |
-| `ZCODE_ADAPTER_MAX_CONCURRENT` | `2` (параллельных ZCode-задач; остальные queued). Storage/provider-конфиг у задач свои, лимит защищает от конкуренции за квоту тарифа и общие ресурсы рантайма — поднимайте осознанно |
-| `ZCODE_ADAPTER_RUN_WAIT_MS` | `25000` (ожидание MCP `*_run` до возврата running+job_id) |
-| `ZCODE_ADAPTER_TOOLSEARCH_MODE` | `native` (auto|native|local|off для воркеров ZCode) |
-| `ZCODE_ADAPTER_KILL_GRACE_MS` | `5000` — выдержка между этапами остановки воркера (дедлайн/отмена), POSIX. Конечное число 0–60000; пустая/пробельная строка = «не задано» → 5000; явный `0` → 0; мусор/отрицательное/>60000 → 5000. На Windows мягкой остановки нет: `taskkill /F` убивает сразу, выдержка не применяется |
-| `ZCODE_ADAPTER_STOP_SIGNALS` | `sigterm,sigkill` — лестница сигналов остановки (POSIX, opt-in), напр. `sigint,sigterm,sigkill`. Допустимы только sigint/sigterm/sigkill; неизвестное имя — предупреждение в stderr и лестница по умолчанию (sigterm,sigkill), сервер не падает; `doctor` сообщает о неверном значении (stop_signals). `sigkill` всегда добавляется последним; короткое ожидание 1с только после sigkill, остальные этапы ждут `KILL_GRACE_MS`. Отмена идёт по одной шкале времени для супервизора и воркера (сигнал обоим на каждом этапе, ожидание одно): 2 этапа ≤ KILL_GRACE_MS+1с, 3 этапа ≤ 2·KILL_GRACE_MS+1с (при 5000 ≈ 11с). Реакция реальных рантаймов на SIGINT не проверена. На Windows не применяется (taskkill /F) |
+| `ZCODE_ADAPTER_STRUCTURED_MAX_CHARS` | `16000` — `structured_output` cap in the result; a larger object is saved in full to `structured-output.json` in the job directory |
+| `ZCODE_ADAPTER_MAX_CONCURRENT` | `2` (parallel ZCode jobs; the rest queued). Jobs have their own storage/provider config; the limit protects tariff quota and shared runtime resources from contention — raise it deliberately |
+| `ZCODE_ADAPTER_RUN_WAIT_MS` | `25000` (MCP `*_run` wait before returning running+job_id) |
+| `ZCODE_ADAPTER_TOOLSEARCH_MODE` | `native` (auto\|native\|local\|off for ZCode workers) |
+| `ZCODE_ADAPTER_KILL_GRACE_MS` | `5000` — pause between worker stop stages (deadline/cancel), POSIX. Finite number 0–60000; empty/whitespace string = "unset" → 5000; explicit `0` → 0; garbage/negative/>60000 → 5000. No graceful stop on Windows: `taskkill /F` kills immediately, the grace is not applied |
+| `ZCODE_ADAPTER_STOP_SIGNALS` | `sigterm,sigkill` — stop signal ladder (POSIX, opt-in), e.g. `sigint,sigterm,sigkill`. Only sigint/sigterm/sigkill allowed; an unknown name → stderr warning and the default ladder (sigterm,sigkill), the server doesn't crash; `doctor` reports an invalid value (stop_signals). `sigkill` is always appended last; a short 1 s wait only after sigkill, other stages wait `KILL_GRACE_MS`. Cancellation uses one timeline for supervisor and worker (signal to both at each stage, a single wait): 2 stages ≤ KILL_GRACE_MS+1 s, 3 stages ≤ 2·KILL_GRACE_MS+1 s (≈11 s at 5000). Real runtime reaction to SIGINT is unverified. Not applied on Windows (taskkill /F) |
 
-## Возможности делегирования
-Параметры `zcode_run`/`zcode_start`/`qwen_run`/`qwen_start` (и CLI `run`/`start`/`qwen-run`/`qwen-start`):
-- **`max_tokens`** (целое ≥ 1000) — лимит токенов контролирует адаптер: супервизор накапливает usage из событий воркера и при превышении останавливает его (статус `timeout`, `error: "token budget exceeded: used N, limit M"`, `tokens: N`). Нативного флага лимита нет ни у ZCode 0.18.4, ни у Qwen 0.30.6. ZCode (stream-json) выдаёт ДВА события `session.updated` с одинаковым usage на каждый запрос к модели (завершение ответа провайдера и завершение сообщения ассистента); адаптер считает расход один раз на запрос (по событию с `payload.cacheHit`), итог из `result.usage` приоритетен — `used N` и `tokens` реальные. У Qwen с `--output-format json` usage приходит только в конце, поэтому лимит срабатывает постфактум.
-- **`output_schema`** (JSON Schema: type, properties, required, items, enum) — структурный результат `structured_output`. Qwen: нативный `--json-schema`. ZCode: к промпту добавляется инструкция «ответь одним JSON по схеме», финальное сообщение валидирует адаптер. Несоответствие → `failed`, `error: "output does not match schema: <первая ошибка>"`; сырой ответ остаётся в логе на диске. Схема в промпте ZCode — это токены; в компактный результат кладётся только `structured_output`.
-- **`preset: review | adversarial_review`** — пресет ревью из `presets/` (файл шаблона с дефисами: `review.md`, `adversarial-review.md`), только чтение (ZCode `mode=plan`, Qwen `approval_mode=plan`; пишущий режим → ошибка). Область внимания — `prompt` вызывающего; если он не задан (пустой или из одних пробелов), берётся содержимое `prompt_file` (при обоих заданных приоритет у `prompt`; несуществующий файл → ошибка `prompt_file not found: <путь>`, нечитаемый, например каталог → `prompt_file not readable: <путь> (<код>)`). Объём: `base_ref` (ветка/коммит); по умолчанию — изменения рабочего дерева относительно HEAD, если их нет — ошибка с подсказкой передать `base_ref`. Воркер получает пути изменённых файлов, не содержимое. Результат через `output_schema` `{verdict: approve|request_changes, findings: [{severity: P0..P3, path, line, title, detail}]}`; `summary` — вердикт и число замечаний. `adversarial_review` ищет то, что пропускает обычное ревью (гонки, обработка ошибок, безопасность, пустые тесты).
+## Delegation features
 
-Пример ревью:
+Parameters of `zcode_run`/`zcode_start`/`qwen_run`/`qwen_start`
+(and CLI `run`/`start`/`qwen-run`/`qwen-start`):
+
+- **`max_tokens`** (integer ≥ 1000) — adapter-enforced token limit: the
+  supervisor accumulates usage from worker events and stops the worker when
+  exceeded (status `timeout`, `error: "token budget exceeded: used N, limit M"`,
+  `tokens: N`). Neither ZCode 0.18.4 nor Qwen 0.30.6 has a native limit flag.
+  ZCode (stream-json) emits TWO `session.updated` events with identical usage
+  per model request (provider response completion and assistant message
+  completion); the adapter counts spend once per request (via the event with
+  `payload.cacheHit`), and the final `result.usage` takes priority — `used N`
+  and `tokens` are real. Qwen with `--output-format json` delivers usage only
+  at the end, so the limit fires post-hoc.
+- **`output_schema`** (JSON Schema: type, properties, required, items, enum) —
+  structured result `structured_output`. Qwen: native `--json-schema`.
+  ZCode: an instruction "answer with a single JSON matching the schema" is
+  appended to the prompt; the adapter validates the final message.
+  Mismatch → `failed`, `error: "output does not match schema: <first error>"`;
+  the raw answer stays in the on-disk log. The schema in the ZCode prompt costs
+  tokens; only `structured_output` goes into the compact result.
+- **`preset: review | adversarial_review`** — review preset from `presets/`
+  (template file with hyphens: `review.md`, `adversarial-review.md`), read-only
+  (ZCode `mode=plan`, Qwen `approval_mode=plan`; a writing mode → error).
+  Focus area is the caller's `prompt`; if it is not set (empty or
+  whitespace-only), `prompt_file` content is used (with both set, `prompt`
+  wins; a nonexistent file → error `prompt_file not found: <path>`; an
+  unreadable one, e.g. a directory → `prompt_file not readable: <path> (<code>)`).
+  Scope: `base_ref` (branch/commit); by default — working-tree changes vs HEAD;
+  if there are none — an error with a hint to pass `base_ref`. The worker
+  receives changed file paths, not contents. Result via `output_schema`
+  `{verdict: approve|request_changes, findings: [{severity: P0..P3, path, line, title, detail}]}`;
+  `summary` — the verdict and finding count. `adversarial_review` hunts for
+  what ordinary review misses (races, error handling, security, empty tests).
+
+Review example:
+
+```bash
+node bin/zcode-adapter.mjs run --preset review --base-ref main --cwd /path/to/repo --prompt "error handling in src/api"
 ```
-node bin/zcode-adapter.mjs run --preset review --base-ref main --cwd Z:\repo --prompt "обработка ошибок в src/api"
-```
 
-## Учёт расхода
-Каждая завершённая задача пишет объект `usage` в meta.json и в результат:
+## Usage accounting
+
+Every finished job writes a `usage` object into meta.json and the result:
 `source` (`zcode.result` | `zcode.session.updated` | `qwen.result` | null),
 `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`,
 `reasoning_tokens`, `total_tokens`, `model_requests`, `observed`
-(`final` | `partial` | `none`). Итог берётся из
-финальной записи рантайма; при таймауте/отмене/лимите токенов — из промежуточных
-событий ZCode (по одному на запрос), `observed: partial`. Чего нет в событиях —
-`null`, не 0; `cache_read_tokens` учитывается отдельно и никуда не суммируется;
-если итог не отдан, но input и output есть — `total_tokens = input + output`
-(`total_derived: true`). В meta также `queue_ms`, `run_ms`, `resumed_from`,
+(`final` | `partial` | `none`). The total comes from the runtime's final
+record; on timeout/cancel/token limit — from intermediate ZCode events (one
+per request), `observed: partial`. What is absent from events is `null`, not 0;
+`cache_read_tokens` is accounted separately and never summed in; if no final
+total was delivered but input and output exist — `total_tokens = input + output`
+(`total_derived: true`). Meta also carries `queue_ms`, `run_ms`, `resumed_from`,
 `stopped_by` (`result|deadline|token_budget|tool_calls|cancel|error|null`).
-Журнал `<state>/usage.jsonl` — одна строка на завершённую задачу; сводка:
-`zcode-adapter usage [--since 7d] [--kind zcode|qwen] [--json]` (число задач по
-статусам, суммы токенов по всем полям включая `cache_write_tokens` и
-`reasoning_tokens`, число задач-продолжений `resumed_jobs`, охват наблюдения,
-p50/p95 `run_ms`). Деньги не считаются. Расход оркестратора не учитывается — только задачи-воркеры.
-Проверено живьём 20.12.2026 (ZCode 0.18.4): `resume` отдаёт usage за ТЕКУЩИЙ
-запуск, не за всю сессию (первый запуск сессии — 28996 токенов за 2 запроса,
-продолжение — 30334 за 2 запроса, из них 29696 — чтение из кеша); по сессии
-не суммируется. В журнале `resumed_from` отличает продолжение от первого запуска.
+Journal `<state>/usage.jsonl` — one line per finished job; summary:
+`zcode-adapter usage [--since 7d] [--kind zcode|qwen] [--json]` (job counts by
+status, token sums across all fields including `cache_write_tokens` and
+`reasoning_tokens`, number of continuation jobs `resumed_jobs`, observation
+coverage, p50/p95 `run_ms`). No money accounting. Orchestrator spend is not
+counted — worker jobs only.
 
-## Гарантии и лимиты
-| Возможность | ZCode | Qwen |
+Live-verified 2026-12-20 (ZCode 0.18.4): `resume` returns usage for the CURRENT
+run, not the whole session (first run of a session — 28996 tokens over 2
+requests; continuation — 30334 over 2 requests, of which 29696 were cache
+reads); it is not summed per session. In the journal, `resumed_from`
+distinguishes a continuation from a first run.
+
+## Guarantees and limits
+
+| Capability | ZCode | Qwen |
 |---|---|---|
-| Бюджет токенов | наблюдаемый: супервизор останавливает между запросами, перехлёст на один запрос (~14K токенов) | постфактум: usage приходит только в конце |
-| Лимит вызовов инструментов | отсутствует | штатный `--max-tool-calls` (exit 55) |
-| Время | дедлайн супервизора | дедлайн супервизора + штатный `--max-wall-time` |
-| Структурированный вывод | инструкция в промпте + валидация адаптером | штатный `--json-schema` |
-| resume / модель с уровнем рассуждения | есть | есть |
-| Только чтение | `plan` | `plan` (чтение вне `--cwd` отклоняется — проверено 20.12.2026, задача завершается `done` с `warnings`) |
-| Мягкая отмена | лестница сигналов на POSIX; на Windows `taskkill /F` | то же |
+| Token budget | observable: supervisor stops between requests, overshoot by one request (~14K tokens) | post-hoc: usage arrives only at the end |
+| Tool-call limit | none | native `--max-tool-calls` (exit 55) |
+| Time | supervisor deadline | supervisor deadline + native `--max-wall-time` |
+| Structured output | prompt instruction + adapter validation | native `--json-schema` |
+| resume / per-job reasoning-level model | yes | yes |
+| Read-only | `plan` | `plan` (reads outside `--cwd` are denied — verified 2026-12-20; the job finishes `done` with `warnings`) |
+| Graceful cancel | signal ladder on POSIX; `taskkill /F` on Windows | same |
 
-## Стоимость делегирования
-Измерено 17.12.2026, ZCode 0.18.4, тривиальная задача в `plan`:
-- ~14K входных токенов на запрос к модели воркера с `--toolsearch-mode native`
-  и ~25K без него; экономия 44% входных токенов — одно сравнение, не
-  универсальная цифра.
-- Результат оркестратору: медиана 441 символ; задача с правкой файла — 770
-  символов; полный лог той же задачи — 222 КБ (остаётся на диске).
-- Продолжение сессии (`resume`), один замер 20.12.2026: 30334 токена за 2
-  запроса, из них 29696 — чтение из кеша (первый запуск той же сессии — 28996
-  за 2 запроса); usage отдаётся за текущий запуск.
-Вывод: мелкая задача убыточна — делегировать стоит то, что требует отдельного
-контекста или многих вызовов инструментов.
+## Delegation cost
 
-## Проверка
+Measured 2026-12-17, ZCode 0.18.4, a trivial job in `plan`:
+
+- ~14K input tokens per worker model request with `--toolsearch-mode native`,
+  ~25K without it; 44% input-token savings — a single comparison, not a
+  universal number.
+- Result to the orchestrator: median 441 chars; a file-edit job — 770 chars;
+  the full log of the same job — 222 KB (stays on disk).
+- Session continuation (`resume`), one measurement 2026-12-20: 30334 tokens
+  over 2 requests, of which 29696 were cache reads (first run of the same
+  session — 28996 over 2 requests); usage is per current run.
+
+Conclusion: a tiny job doesn't pay off — delegate what needs a separate
+context or many tool calls.
+
+## Testing
+
+```bash
+npm test                          # unit tests of job mechanics on a fake runtime (no quota, ~15 s)
+npm run smoke:mcp                 # MCP handshake + tools/list + live zcode_run (quota)
+npm run smoke:jobs                # async/cancel/list on live Qwen (quota)
+npm run smoke:board               # qwen/zcode board cycle (no quota)
+npm run measure:schema            # MCP tools/list schema weight (chars and ~tokens, no quota)
+node scripts/verify-model.mjs     # live per-job model + resume check (quota, 2 calls)
+node bin/zcode-adapter.mjs doctor # installation diagnostics
 ```
-npm test                          :: юнит-тесты job-механики на fake-рантайме (без квоты, ~15 с)
-npm run smoke:mcp                 :: MCP handshake + tools/list + живой zcode_run (квота)
-npm run smoke:jobs                :: async/cancel/list на живом Qwen (квота)
-npm run smoke:board               :: цикл доски qwen/zcode (без квоты)
-npm run measure:schema            :: вес MCP-схем tools/list (символы и ~токены, без квоты)
-node scripts/verify-model.mjs     :: живая проверка per-job модели + resume (квота, 2 вызова)
-node bin/zcode-adapter.mjs doctor :: диагностика установки
-```
-CI (GitHub Actions): юнит-тесты на ubuntu/windows × node 22/24 при push/PR в main.
+
+CI (GitHub Actions): unit tests on ubuntu/windows × node 22/24 on push/PR to main.
 
 ## Troubleshooting
-- **Qwen: MCP «disconnected» / «Pending approval»** — одобрите сервер проекта:
-  `qwen mcp approve zcode-adapter` (подключится в следующей сессии).
-- **ZCode: «Select a model before sending a message»** — не выполнен CLI-логин
-  (`zcode-adapter login zai`) или не задана модель (`zcode-adapter init --model …`).
-  Desktop-логин не переиспользуется: у CLI своя схема ключей credentials.
-- **ZCode: «System credential storage is unavailable»** — адаптер уже задаёт
-  `ZCODE_CREDENTIAL_SECRET_FILE`; не задавайте одновременно `ZCODE_CREDENTIAL_SECRET`.
-- **OAuth URL открылся обрезанным (ошибка missing response_type/redirect_uri)** —
-  штатный opener рантайма на Windows режет URL по `&`. Откройте полную ссылку
-  вручную из вывода `login` (она печатается как Fallback URL) либо через
-  `rundll32 url.dll,FileProtocolHandler "<полный URL>"`.
-- **Задача зависла** — у ZCode нет встроенного дедлайна; адаптер убивает дерево
-  процессов по `timeout_ms`. Проверьте `job_poll` / `jobs`, логи в `.zcode-adapter/jobs/<id>/`.
 
-## Безопасность
-`scope` в брифе — текстовая инструкция воркеру, НЕ песочница: ничто технически
-не ограничивает воркера путями из scope. Режим ZCode по умолчанию `yolo` (как у
-штатного headless) — воркер имеет весь доступ учётной записи: файлы за пределами
-`cwd`, переменные окружения процесса сервера (включая любые ключи в них),
-credentials адаптера в `.zcode-adapter/`. `plan` — только чтение (у Qwen чтение
-вне `--cwd` отклоняется — проверено 20.12.2026; ограничивает ли чтение в `plan`
-сам ZCode — не проверено); `edit` — правки файлов без shell; `build`/`guarded` —
-требующие права вызовы отклоняются. Рекомендации: исследования — `plan`; для
-правок передавать `cwd` явно; не держать секреты в каталоге проекта и в
-переменных окружения сервера. Секреты не передаются в argv/логах (credentials —
-в штатных файлах агентов, ACL только текущий пользователь). Таймаут/отмена ≠
-успех. Поведение реальных рантаймов при мягких сигналах (SIGINT) не проверено.
+- **Qwen: MCP "disconnected" / "Pending approval"** — approve the project
+  server: `qwen mcp approve zcode-adapter` (connects on the next session).
+- **ZCode: "Select a model before sending a message"** — the CLI login was not
+  done (`zcode-adapter login zai`) or no model is set
+  (`zcode-adapter init --model …`). The Desktop login is not reused: the CLI
+  has its own credential key schema.
+- **ZCode: "System credential storage is unavailable"** — the adapter already
+  sets `ZCODE_CREDENTIAL_SECRET_FILE`; do not also set
+  `ZCODE_CREDENTIAL_SECRET`.
+- **The OAuth URL opened truncated (missing response_type/redirect_uri
+  error)** — the runtime's stock opener on Windows cuts the URL at `&`.
+  Open the full link manually from the `login` output (printed as Fallback
+  URL) or via `rundll32 url.dll,FileProtocolHandler "<full URL>"`.
+- **A job hung** — ZCode has no built-in deadline; the adapter kills the
+  process tree on `timeout_ms`. Check `job_poll` / `jobs`, logs in
+  `.zcode-adapter/jobs/<id>/`.
+
+## Security
+
+`scope` in a brief is a textual instruction to the worker, NOT a sandbox:
+nothing technically restricts the worker to the paths in scope. The default
+ZCode mode is `yolo` (as in stock headless) — the worker has the full access of
+the account: files outside `cwd`, environment variables of the server process
+(including any keys in them), adapter credentials in `.zcode-adapter/`.
+`plan` — read-only (Qwen denies reads outside `--cwd` — verified 2026-12-20;
+whether ZCode itself restricts reads in `plan` is unverified); `edit` — file
+edits without shell; `build`/`guarded` — calls requiring permissions are
+denied. Recommendations: research in `plan`; pass `cwd` explicitly for edits;
+keep secrets out of the project directory and the server's environment
+variables. Secrets are never passed in argv/logs (credentials live in the
+agents' stock files, ACL current user only). Timeout/cancel ≠ success.
+Real-runtime behavior on soft signals (SIGINT) is unverified.
+
+## Links
+
+- Research and rationale: [`docs/RESEARCH.md`](docs/RESEARCH.md)
+- Interaction protocol (brief/result, board, token rules): [`PROTOCOL.md`](PROTOCOL.md)
+- Changelog: [`CHANGELOG.md`](CHANGELOG.md)
